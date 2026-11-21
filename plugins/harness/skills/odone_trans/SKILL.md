@@ -35,6 +35,14 @@ review에서 발견하지 못한 논리적 위반(hook 우회, 강제 조작 등
      - 트랜스크립트 경로: "- 트랜스크립트:" 라인에서 "#" 앞부분
      - 시작 라인: "#" 뒷부분 (숫자)
   3. 트랜스크립트 파일 존재 확인
+  4. 폴백 (헤더에 "- 트랜스크립트:" 줄이 없거나 값이 "없음"이거나 3에서 파일이 없을 때):
+     - write_error.sh 의 _err_transcript_line 과 같은 규칙으로 찾는다.
+       ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/*/${UUID}.jsonl 중 최신 mtime 1개(자기 UUID 파일명만).
+       worktree 세션은 프로젝트 슬러그가 달라지므로 projects/* 와일드카드를 유지한다.
+     - 폴백으로 찾았으면 시작 라인은 0 으로 둔다(앞부분 스캔 누락 방지).
+     - 그래도 없으면 "트랜스크립트 미발견 — 스캔 생략" 을 errors.md 에 기록하고 Step 2~3 을 건너뛴다.
+       기록 명령: bash -c 'source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/write_error.sh"; SESSION_ID="'"${UUID}"'" write_error ODONE_TRANS "트랜스크립트 미발견 — 스캔 생략" odone_trans'
+     - 조용한 스킵 금지: 기록 없이 Step 2 를 건너뛰지 않는다. 결과 보고에도 "트랜스크립트 미발견 — 스캔 생략" 을 적는다.
 ```
 
 ### Step 2: 우회 패턴 grep

@@ -4,6 +4,7 @@
 # 대상 도구: mcp__oio__file_write|mcp__oio__file_edit|Write|Edit (경로 필드)
 #            mcp__oio__bash_exec|Bash (명령 문자열 안의 마커 경로)
 # 대상 경로: */session-env/<UUID>/evidence/{ui_test_done,winforms_test_done,web_test_done}
+#           (보조) */session-env/<UUID>/evidence/otest_done → lib/ui_touched_auto.py 실행(lint 아님, 실패 무시)
 # 판정: lib/ui_marker_check.sh 의 ui_marker_valid (v2 파서 단일 출처 — 여기서 형식을 다시 정의하지 않는다)
 #   1줄  : PASS|PARTIAL|FAIL <ISO8601>
 #   2줄~ : evidence: <절대경로>  (1줄 이상, 실존 정규 파일, mtime ≥ pipeline_start_time)
@@ -16,7 +17,7 @@
 
 INPUT=$(cat 2>/dev/null) || exit 0
 case "$INPUT" in
-  *_test_done*) ;;
+  *_test_done*|*/evidence/otest_done*) ;;
   *) exit 0 ;;
 esac
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || exit 0
@@ -38,6 +39,43 @@ OKFLAG=$(printf '%s' "$INPUT" | jq -r 'if (.tool_response|type)=="object" and (.
 [ "$OKFLAG" = "false" ] && exit 0
 
 CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+
+# [② ui_touched_auto 보조 트리거] evidence/otest_done 을 쓴 직후 UI 변경 여부를 git 실측으로 판정해
+#   evidence/ui_touched.json 을 자동 기록한다(lib/ui_touched_auto.py). 1차 경로는 otest_ui SKILL Step_1.5 의
+#   직접 실행이고 이 hook 은 보조 안전망이다. 실패·시간 초과는 무시한다(파일 미생성 = 기존 요구 유지).
+case "$INPUT" in
+  */evidence/otest_done*)
+    _UTA="$HOOK_DIR/lib/ui_touched_auto.py"
+    if [ -f "$_UTA" ] && command -v python3 >/dev/null 2>&1; then
+      _ot_tool=$(printf '%s' "$INPUT" | jq -r '.tool_name // ""' 2>/dev/null)
+      _ot_cwd=$(printf '%s' "$INPUT" | jq -r '.cwd // ""' 2>/dev/null)
+      case "$_ot_tool" in
+        mcp__oio__bash_exec|Bash)
+          _ot_c=$(printf '%s' "$INPUT" | jq -r '.tool_input | (.command // .cmd // "")' 2>/dev/null \
+            | grep -oE "[^[:space:]\"'\`;|&<>()=]*/evidence/otest_done" 2>/dev/null) ;;
+        *)
+          _ot_c=$(printf '%s' "$INPUT" | jq -r '.tool_input | (.path // .file_path // .filepath // "")' 2>/dev/null) ;;
+      esac
+      _ot_seen=" "
+      while IFS= read -r _ot_p; do
+        _ot_p="${_ot_p%$'\r'}"
+        [ "$(basename -- "$_ot_p" 2>/dev/null)" = "otest_done" ] || continue
+        case "$_ot_p" in
+          */session-env/*/evidence/otest_done) ;;
+          *) continue ;;
+        esac
+        case "$_ot_p" in /*) ;; *) _ot_p="$CFG/session-env/${_ot_p#*session-env/}" ;; esac
+        _ot_sd=$(dirname -- "$(dirname -- "$_ot_p")")
+        case "$_ot_seen" in *" $_ot_sd "*) continue ;; esac
+        _ot_seen="$_ot_seen$_ot_sd "
+        [ -e "$_ot_p" ] && [ -d "$_ot_sd" ] || continue
+        timeout 3 python3 -B "$_UTA" --session-dir "$_ot_sd" ${_ot_cwd:+--cwd "$_ot_cwd"} </dev/null >/dev/null 2>&1 || true
+      done <<EOF
+$_ot_c
+EOF
+    fi
+    ;;
+esac
 
 # 후보 문자열 → 마커 절대경로(대상 이름·session-env/<UUID>/evidence 구조가 맞을 때만) 출력
 _mk_resolve() {

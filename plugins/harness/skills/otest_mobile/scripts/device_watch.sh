@@ -5,7 +5,7 @@
 #   device_watch.sh once                 # 지금 상태 1회 판정 + 직전 상태와 비교한 이벤트 출력
 #   device_watch.sh watch <초> <횟수>     # 대기 루프용 — 주기마다 once 를 반복(≤60초 권장, 메시지 확인 사이사이)
 # 환경변수:
-#   ADB(필수) · PHONE_SERIAL(테스트 전용 실기기의 ★하드웨어 시리얼(ro.serialno)★ — 이 기기만 실기기로 인정, USB·무선 모두) · OUT(기본 ./otest_mobile_out)
+#   ADB(필수) · PHONE_SERIAL(테스트 전용 실기기의 ★하드웨어 시리얼(ro.serialno)★ — 이 기기만 실기기로 인정, USB·무선 모두) · OUT(기본 ${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out)
 #   EMU_AVD·EMU_PORT(기본 5554)·EMU_MEM(기본 4096) — 설정돼 있고 실기기가 없는데 에뮬도 없으면 avd_boot.sh 로 기동(--auto-boot)
 #   ADB_DEVICES_FILE — 지정하면 adb 대신 이 파일 내용을 `adb devices` 출력으로 쓴다(분리·재연결 모의 smoke 용)
 #   ADB_HWID_MAP — 모의 시 "adb시리얼 하드웨어시리얼" 대응 파일(무선 IP:포트 모의용, dev_id.sh)
@@ -16,7 +16,7 @@
 # 상태 파일: $OUT/device_watch.state (직전 TARGET·SERIAL)
 export LC_ALL=C.UTF-8
 : "${ADB:?ADB 환경변수 필요}"
-OUT=${OUT:-./otest_mobile_out}; mkdir -p "$OUT"; STATE=$OUT/device_watch.state
+OUT=${OUT:-${OTEST_MOBILE_OUT:-${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out}}; mkdir -p "$OUT"; STATE=$OUT/device_watch.state
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/dev_id.sh" --lib   # 실기기 식별은 하드웨어 시리얼로 통일(USB·무선 같은 기기)
 AUTO_BOOT=0; [ "${3:-}" = "--auto-boot" ] || [ "${2:-}" = "--auto-boot" ] && AUTO_BOOT=1

@@ -384,7 +384,9 @@ def sparse_패턴():
     # 슬래시가 없는 패턴은 모든 깊이에서 맞는다. 안쪽 슬래시가 있는 패턴은 **/ 를 붙여 깊이를 무시한다
     줄 = ["/*"]
     for 항목 in 제외_목록:
-        줄.append("!" + ("**/" + 항목 if "/" in 항목.rstrip("/") else 항목))
+        # 사후 검사(금지_경로인가)와 같은 대소문자 무시 규칙으로 맞추려고 글자마다 [aA] 꼴로 만든다
+        글로브 = "".join("[%s%s]" % (글자.lower(), 글자.upper()) if 글자.lower() != 글자.upper() else 글자 for 글자 in 항목)
+        줄.append("!" + ("**/" + 글로브 if "/" in 항목.rstrip("/") else 글로브))
     return "\n".join(줄) + "\n"
 
 
@@ -466,7 +468,7 @@ def 행_키(줄):
     return 일치.group(1) if 일치 else ""
 
 
-def README_갱신(경로, 항목):
+def README_갱신(경로, 항목, 승격=False):
     키 = 항목_키(항목)
     try:
         with open(경로, encoding="utf-8") as 파일:
@@ -474,6 +476,9 @@ def README_갱신(경로, 항목):
     except FileNotFoundError:
         본문 = README_머리
     줄들 = 본문.splitlines()
+    if 승격:
+        # 같은 id 의 `<id>@docs` 행은 새 행으로 교체되므로 먼저 뺀다
+        줄들 = [줄 for 줄 in 줄들 if 행_키(줄) != "%s@docs" % 항목["id"]]
     for 번호, 줄 in enumerate(줄들):
         if 행_키(줄) == 키:
             # 사람이 채운 열(참조한 부분 등)은 보존하고 이름 칸의 상태만 갱신한다
@@ -516,11 +521,14 @@ def 색인_갱신(색인, 프로젝트, 항목):
             raise 중단(RC_수집_실패, "manifest.json 을 읽을 수 없음: %s" % 오류)
     else:
         기록 = {"schema": 1, "project": 프로젝트, "items": []}
-    항목들 = [기존 for 기존 in 기록["items"] if not (기존.get("id") == 항목["id"] and 기존.get("commit") == 항목["commit"])]
+    # 실수집이 같은 id 의 docs_only 항목을 만나면 그 항목을 새 항목으로 교체(승격)한다
+    승격 = 항목.get("kind") != "docs_only" and any(기존.get("id") == 항목["id"] and 기존.get("kind") == "docs_only" for 기존 in 기록["items"])
+    항목들 = [기존 for 기존 in 기록["items"]
+              if not (기존.get("id") == 항목["id"] and (기존.get("commit") == 항목["commit"] or (승격 and 기존.get("kind") == "docs_only")))]
     항목들.append(항목)
     기록["items"] = sorted(항목들, key=lambda 값: (값.get("id", ""), 값.get("acquired_at", "")))
     원자적_쓰기(매니페스트_경로, json.dumps(기록, ensure_ascii=False, indent=2) + "\n")
-    README_갱신(os.path.join(색인, "README.md"), 항목)
+    README_갱신(os.path.join(색인, "README.md"), 항목, 승격)
     분석_메모_확보(os.path.join(색인, "analysis", 항목["id"] + ".md"), 항목["id"])
 
 
@@ -710,7 +718,7 @@ def 수집(인자):
         "id": 인자.id, "url": 인자.url or "미기재", "ref": 인자.ref or "", "commit": 커밋,
         "store_dir": "%s/%s@%s" % (저장_이름, 인자.id, 커밋[:12]),
         "license": 인자.license or "미확인", "license_files": 라이선스_파일(최종),
-        "basis": 인자.basis or "미기재", "keep": ("예: " + 인자.keep) if 인자.keep else "아니오",
+        "basis": 인자.basis or "미기재", "keep": ("예: " + 인자.keep) if 인자.keep and 인자.keep.strip() not in ("아니오", "아니요", "no", "No") else "아니오",
         "acquired_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "bytes": 크기, "excluded": 제외_목록, "forbidden_found": 발견,
         "quarantine": bool(발견), "complete": not 발견,

@@ -22,7 +22,7 @@ oplan_simple은 Phase A(의도분석) + B(코드탐색) + G(TODO)만 수행하�
 
 ```yaml
 사용자_직접_호출 (/osimple 슬래시 명령):
-  판단_기준: system-reminder에 `💬 [IDLE 직접처리]` 또는 `⚡ [슬래시 명령] oi 바이패스 — /osimple` 컨텍스트
+  판단_기준: system-reminder에 `💬 [IDLE 직접처리]` 또는 `⚡ [슬래시 명령] 라우팅 바이패스 — /osimple` 컨텍스트
   동작: 팀에이전트 spawn (아래 직접_호출_절차)
 
 내부_호출 (다른 스킬에서 Skill('osimple') 호출):

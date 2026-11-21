@@ -18,6 +18,7 @@
 # 기본값은 contract(fail-closed)이고 휘발은 아래 명시 allowlist 뿐이다.
 # *_invoked·*_required·ointaug_done·peer_check_done·heartbeat·last_prompt_epoch·pipeline_start_time 은
 # 가드가 mtime 으로 판정하는 증표다. 이를 휘발로 다뤄 "최신 우선" 으로 고르면 증표 위조와 같은 효과가 난다.
+# [OIA-DUAL] oia_*·entry_required·ingress/ 도 아래 기본값 contract 에 든다. 휘발 allowlist 에 넣지 않는다(코드 변경 없음).
 # 같은 이유로 한쪽에만 있는 파일은 mtime 을 보존하는 cp -a 로만 복사한다.
 #
 # ── 이 lib 가 못 잡는 것 (정직 기재) ───────────────────────────────────────

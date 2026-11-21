@@ -1,24 +1,41 @@
 #!/bin/bash
 # oi_route_guard.sh — PreToolUse:Skill hook
-# 목적: PLAN/DEV/TEST/DONE 상태에서 oi 미경유 스킬 호출 물리 차단
+# 목적: PLAN/DEV/TEST/DONE 상태에서 oia(입력 라우팅) 미경유 스킬 호출 물리 차단
 # 트리거: PreToolUse:Skill
 #
 # 설계:
-#   UserPromptSubmit.sh가 PLAN/DEV/TEST/DONE 상태에서 "💬 [oi] 활성" 메시지로 Skill('oi') 호출을 요청.
-#   oi가 실행되면 oi_routed 마커를 생성 → 이후 스킬은 통과.
-#   oi 없이 다른 스킬을 호출하면 이 hook이 차단.
+#   UserPromptSubmit.sh가 PLAN/DEV/TEST/DONE 상태에서 활성 라우팅 안내로 Skill('oia') 호출을 요청.
+#   Skill('oia') 가 실행되면 PostToolUse 가 oi_invoked 증표(파일명 불변)를 함께 쓴다 → 이후 스킬은 통과.
+#   oia 호출 없이 다른 스킬을 호출하면 이 hook이 차단.
+#   2026-11-13 구 이름 조기 제거: oqa 라우터 별칭(args 첫 토큰 route)과 구 이름 ointaug 는 더 이상 무조건 통과가 아니다.
+#   Skill('oqa') 는 args 와 무관하게 아래 증표 판정으로 내려간다.
 #
 # 예외 (차단 제외):
-#   oi, ox, ostatus, ofinish*, oinit, ocontext — 직접 허용 스킬
+#   oia(입구 스킬), ox, ostatus, ofinish*, oinit, ocontext — 직접 허용 스킬
 #   슬래시 명령 바이패스 스킬 (skill_direct 파일 있음)
 #   팀에이전트/서브에이전트
 
 trap 'exit 0' ERR
 INPUT=$(timeout 5 cat 2>/dev/null) || INPUT=""
 SKILL_NAME=$(echo "$INPUT" | jq -r '(.tool_input.skill // .tool_input.skill_name // empty)' 2>/dev/null)
+SKILL_RAW="$SKILL_NAME"
 SKILL_NAME="${SKILL_NAME##*:}"
 
 [[ -z "$SKILL_NAME" ]] && exit 0
+# [OIA-DUAL] oia 이름 판정 — lib/skill_alias.py(이름 정규화 정본) 경유. rc 0=oia 계열 1=아님 2=거부(foo:oia 등).
+#   lib·python 실패(rc>2) 시 현행 case 문 폴백(oia·harness:oia 만 참). 호출자는 이름이 oia 일 때만 부른다.
+_oia_name_ok() {
+  local _r=1 _l="" _d
+  for _d in "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/lib" "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib"; do
+    if [[ -f "$_d/skill_alias.py" ]]; then _l="$_d/skill_alias.py"; break; fi
+  done
+  if [[ -n "$_l" ]] && command -v python3 >/dev/null 2>&1; then
+    python3 -I -B "$_l" is_oia "$1" >/dev/null 2>&1 && _r=0 || _r=$?
+    if (( _r <= 2 )); then return "$_r"; fi
+  fi
+  case "$1" in oia|harness:oia) return 0 ;; esac
+  return 1
+}
 
 # UUID 결정
 source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/session_id.sh"
@@ -60,11 +77,16 @@ esac
 # ok_pipeline: ok 흐름 정식 단계 (oplan 완료 후 odev/otest/odone 오케스트레이션)
 # ofinish: ok 흐름 마무리 단계 (ofinish*로 wildcard 매칭)
 # oinit: 정리 (ofinish 내부 호출)
-# ointaug: CLAUDE.md 절대 규칙 — 모든 입력의 첫 번째 행동 (PLAN 잔재 시 차단 회귀 방지)
+# oia: CLAUDE.md 절대 규칙 — 모든 입력의 첫 번째 행동 (PLAN 잔재 시 차단 회귀 방지)
 # ok / ox / o1~o5 / oroof: 슬래시 명령 자체 — false positive 방지
 # L-435: 화이트리스트 누락 시 oi 라우팅이 정상 슬래시 명령을 차단하는 회귀 방지 — 아래 case 목록 유지
+# oqa 는 무조건 통과 목록에 넣지 않는다(라우터 별칭 제거 2026-11-13) — args 와 무관하게 아래 증표 판정으로 내려간다.
+# oia 는 입구 스킬이라 무조건 통과 — 접두사 없음·harness: 만(skill_alias.py 판정, foo:oia 는 아래 판정으로)
+if [[ "$SKILL_NAME" == "oia" ]] && _oia_name_ok "$SKILL_RAW"; then
+  exit 0
+fi
 case "$SKILL_NAME" in
-  oi|ox|o1|o2|o3|o4|o5|ok|ointaug|ostatus|ofinish*|ocontext|oresume|odebug|oinit|oss|oinsights|oretro|oroof|ok_pipeline|oteam)
+  ox|o1|o2|o3|o4|o5|ok|ostatus|ofinish*|ocontext|oresume|odebug|oinit|oss|oinsights|oretro|oroof|ok_pipeline|oteam)  # 레거시 oi 수용 제거(TODO-057)
     exit 0
     ;;
 esac
@@ -85,9 +107,9 @@ if [[ -f "${SESSION_DIR}/skill_direct" ]]; then
 fi
 
 # ★[2026-10-10 사이클174 F-INTAUG-3] 판정 대상을 oi_routed(본문 epoch, TTL 10초) → oi_invoked(hook 증표 mtime)로 교체★
-#   실사고: oi_routed 는 oi 스킬 문서 절차상 메인이 직접 file_write 로 쓰는 파일이었다. 메인이 Skill('oi') 없이
+#   실사고: oi_routed 는 oi 스킬 문서 절차상 메인이 직접 file_write 로 쓰는 파일이었다. 메인이 (당시) oi 스킬 호출 없이
 #   oi_routed 만 쓰면 이 가드를 통과했다(본문 epoch 도 자기신고 — L-467).
-#   oi_invoked 는 PostToolUse_Skill_ointaug_format.sh 가 Skill('oi') 실행 직후에만 쓰고, 메인의 쓰기는
+#   oi_invoked 는 PostToolUse_Skill_ointaug_format.sh 가 Skill('oia') 실행 직후에만 쓰고, 메인의 쓰기는
 #   PreToolUse_ointaug_turn_gate.sh 가 막는다. 판정 기준점: oi_required(UserPromptSubmit 이 실제 사용자 입력 시 동기로 기록)
 #   → 없으면 last_prompt_epoch. 증표 mtime >= 기준점이면 통과. 기준점이 둘 다 없거나 증표가 그보다 오래됐어도
 #   증표 생성 후 10초 이내면 통과한다(종전 TTL 과 같은 폭 — 팀원 메시지 턴처럼 기준점이 갱신되지 않는 경우의 하위호환).
@@ -119,6 +141,13 @@ if [[ "$_OI_ALIGN" != "0" && -f "$_OI_PRF" ]]; then
 fi
 
 # PLAN/DEV/TEST/DONE 상태에서 oi 미경유 스킬 차단
+# [OIA-DUAL B2-T5] 차단 로그(판정 무변경)
+if mkdir -p "${SESSION_DIR}/logs" 2>/dev/null; then
+  _OG_II=$(sed -n 's/^input_id=//p' "${SESSION_DIR}/entry_required" 2>/dev/null | head -n1) || _OG_II=""
+  _OG_TU=$(printf '%s' "$INPUT" | jq -r '.tool_use_id // empty' 2>/dev/null) || _OG_TU=""
+  printf '%s gate=oi_route_guard kind=route tool=Skill tool_use_id=%s input_id=%s skill=%s\n' "$(date -Iseconds 2>/dev/null)" \
+    "${_OG_TU:--}" "${_OG_II:--}" "${SKILL_RAW:--}" >> "${SESSION_DIR}/logs/old_gate_block.log" 2>/dev/null || true
+fi
 _OI_HINT=""
 if declare -F skill_order_hint >/dev/null 2>&1; then
   _OI_HINT=$(skill_order_hint "$SESSION_DIR" "Skill('${SKILL_NAME}')" 2>/dev/null)
@@ -127,8 +156,8 @@ else
 fi
 _OI_HINT="${_OI_HINT//\"/}"
 if [[ -n "$_OI_HINT" ]]; then
-  echo "{\"decision\":\"block\",\"reason\":\"🚫 [oi_route_guard] PLAN/DEV/TEST/DONE 상태에서 Skill('oi') 없이 '${SKILL_NAME}' 직접 호출 차단. ${_OI_HINT}\"}"
+  echo "{\"decision\":\"block\",\"reason\":\"🚫 [oi_route_guard] PLAN/DEV/TEST/DONE 상태에서 Skill('oia') 없이 '${SKILL_NAME}' 직접 호출 차단. ${_OI_HINT}\"}"
   exit 2
 fi
-echo "{\"decision\":\"block\",\"reason\":\"🚫 [oi_route_guard] PLAN/DEV/TEST/DONE 상태에서 Skill('oi') 없이 '${SKILL_NAME}' 직접 호출 차단. Skill('oi')를 먼저 호출하여 입력을 분류하세요.\"}"
+echo "{\"decision\":\"block\",\"reason\":\"🚫 [oi_route_guard] PLAN/DEV/TEST/DONE 상태에서 Skill('oia') 없이 '${SKILL_NAME}' 직접 호출 차단. Skill('oia')를 먼저 호출하여 입력을 분류하세요.\"}"
 exit 2

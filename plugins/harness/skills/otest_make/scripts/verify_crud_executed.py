@@ -39,6 +39,18 @@ NEGATED_COMPOUNDS = [
     "무변경", "미변경", "변경되지 않", "변경 없", "변경없", "삭제되지 않", "수정되지 않", "수정 없",
 ]
 
+# 2026-11-19 ohoops 사이클14 (H-2): CRUD 동사가 아니라 명사·복합어 일부로 쓰인 CRUD_KEYWORDS 부분 문자열 오탐.
+#   NEGATED_COMPOUNDS 와 같은 방식으로 아래 고정 복합어만 지운 뒤 매칭한다(어휘 확장이 아니라 축소, L-466).
+#   넣는 기준: 그 복합어 자체가 저장 동작을 뜻하지 않는다는 근거가 문자열 안에 있을 것.
+#     "판정 저장소" — 판정 결과를 담는 git 저장소(명사). '저장' 동작이 아니다.
+#     "입력 보존"   — 사용자가 입력 중인 값을 지우지 않고 유지한다. '입력' 쓰기 요구가 아니다.
+#     "앱 이름 수정" — 앱 표시 이름(manifest·리소스 라벨) 수정. DB 레코드 수정이 아니다.
+#   일부러 넣지 않은 것: "코드 수정"("부서 코드 수정" 같은 데이터 필드 수정이 CRUD 다), "저장소" 단독,
+#     "이름 수정"("사용자 이름 수정" 이 CRUD 다). 지운 뒤 남은 문장에 다른 CRUD 어휘가 있으면 그대로 CRUD 다.
+NON_CRUD_COMPOUNDS = [
+    "판정 저장소", "입력 보존", "앱 이름 수정",
+]
+
 # category 가 명시된 경우의 CRUD 판정값.
 CRUD_CATEGORIES = {"crud", "db", "backend"}
 
@@ -1188,7 +1200,7 @@ def _start_time_trusted(session_dir, start):
                       f"{int(late - start)}초 늦음 — 나중에 다시 쓴 흔적")
         else:
             ok_path = os.path.join(session_dir, "evidence", "ok_started")
-            # 역라우팅 #2: ok_started 부재도 무효다. 전제 — ok 진입 경로(/ok·/o1~/o5·oroof(구 oralph)·oto 등)는 모두 ok 를
+            # 역라우팅 #2: ok_started 부재도 무효다. 전제 — ok 진입 경로(/ok·/o1~/o5·oroof·oto 등)는 모두 ok 를
             #   경유해 evidence/ok_started 를 시작시각과 같은 시점에 만든다(odev-2 확인). 부재를 "확인 생략"으로
             #   두면 'ok_started 삭제 + 시작시각 재기록' 으로 (c) 교차 확인이 통째로 무력화된다(otest 실증).
             if not os.path.lexists(ok_path):
@@ -1360,6 +1372,42 @@ def _expand_assigned_dir(path):
     return found, None
 
 
+# 2026-11-14 (pd-20 인계): 이진 파일(xlsx·이미지·압축 등)은 DB DML 텍스트를 담을 수 없는데 utf-8 strict 판독이
+#   UnicodeDecodeError → unreadable → DB_SCAN_UNVERIFIABLE 로 item_crud:false 면제를 무효로 만들었다.
+#   이진으로 확정되는 경우만 binary_skipped 로 분류한다. 텍스트 파일의 디코드 실패는 종전대로 fail-closed 다.
+#   판정은 확장자 목록(문서·이미지·압축·미디어·폰트) 또는 앞 8KB 의 NUL 바이트다. 단 코드·설정·SQL 같은 텍스트
+#   확장자는 NUL 이 있어도 건너뛰지 않고(UTF-16/32 BOM 도 텍스트로 본다) 종전 판독으로 보낸다.
+BINARY_EXTS = frozenset({
+    ".xlsx", ".xlsm", ".xls", ".docx", ".doc", ".pptx", ".ppt", ".pdf",
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
+    ".zip", ".gz", ".7z", ".tar", ".jar",
+    ".mp3", ".mp4", ".woff", ".woff2", ".ttf",
+})
+NEVER_BINARY_EXTS = frozenset({
+    ".sql", ".sh", ".py", ".cs", ".js", ".ts", ".json", ".yaml", ".yml", ".toml",
+    ".md", ".txt", ".xml", ".ps1", ".bat", ".cmd", ".ini", ".cfg", ".conf", ".csv",
+})
+
+
+def _binary_skip_reason(path):
+    """이진 파일로 확정되면 사유 문자열, 아니면 None(None 이면 종전 판독 경로로 간다)."""
+    ext = os.path.splitext(str(path))[1].lower()
+    if ext in BINARY_EXTS:
+        return f"확장자 {ext}"
+    if ext in NEVER_BINARY_EXTS or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "rb") as fp:
+            head = fp.read(8192)
+    except OSError:
+        return None
+    if b"\x00" not in head:
+        return None
+    if head.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")):
+        return None
+    return "NUL 바이트"
+
+
 def scan_db_contact(file_assignment_path, exclude_test_fixtures=False):
     """변경 파일 전수를 열어 DB 접속/DML 흔적을 실측한다.
 
@@ -1435,6 +1483,10 @@ def scan_db_contact(file_assignment_path, exclude_test_fixtures=False):
                 hits.append((path, info))
             else:
                 unreadable.append((path, info))
+            continue
+        bskip = _binary_skip_reason(path)
+        if bskip:
+            print(f"DB_SCAN_BINARY_SKIPPED: {path} ({bskip} — 이진 파일은 DB DML 을 담을 수 없어 판독 제외)")
             continue
         try:
             with open(path, "r", encoding="utf-8", errors="strict") as fp:
@@ -1642,6 +1694,10 @@ def is_non_crud_declared(data, file_assignment_path):
                 else:
                     scan_paths.append(path)
             for path in scan_paths:
+                bskip = _binary_skip_reason(path)
+                if bskip:
+                    print(f"DB_SCAN_BINARY_SKIPPED: {path} ({bskip} — 이진 파일은 DB DML 을 담을 수 없어 판독 제외)")
+                    continue
                 try:
                     with open(path, "r", encoding="utf-8", errors="strict") as fp:
                         path_content = fp.read()
@@ -1753,7 +1809,8 @@ def is_crud_item(item, trust_item_crud=True):
     )
     # 2026-10-10 (R2): 부정 의미가 확정된 고정 복합어만 지운 뒤 매칭한다. 남은 문장에 다른 CRUD
     #   어휘가 있으면 그대로 CRUD 다(축소 조작 — 어휘 확장·절 분리 규칙 아님, L-466 준수).
-    for phrase in NEGATED_COMPOUNDS:
+    # 2026-11-19 (H-2): 비-CRUD 고정 복합어(NON_CRUD_COMPOUNDS)도 같은 방식으로 지운다.
+    for phrase in NEGATED_COMPOUNDS + NON_CRUD_COMPOUNDS:
         haystack = haystack.replace(phrase, " ")
     return any(keyword in haystack for keyword in CRUD_KEYWORDS)
 
@@ -1783,7 +1840,7 @@ def adapt_goal_to_criteria(goal_path):
 
     ★왜 필요한가 (사이클142 B3)★
       main() 은 acceptance_criteria.json 부재 시 tier=O3~O5 를 즉시 차단한다.
-      그런데 goal.json 방식 계약(oto/oroof, 구 oralph)은 그 파일을 애초에 산출하지 않는다.
+      그런데 goal.json 방식 계약(oto/oroof)은 그 파일을 애초에 산출하지 않는다.
       ⇒ 면제 분기(is_non_crud_declared, crud_대상=false)에 ★도달조차 못 하고★
         구조적으로 otest_done 을 찍을 수 없었다.
 
@@ -1864,13 +1921,45 @@ def find_result(evidence_json, evidence_raw, item_id):
 #         ③ 별칭 행에서는 status 만 가져온다. write_log·상태변화 같은 증거 필드는 ★그 AC 자신의★
 #            항목 evidence 파일에서만 병합한다 — goal 행 1개의 증거로 그 아래 AC 여러 개가 함께
 #            통과하지 않게 한다(증거 요구는 AC 단위로 유지).
-def _goal_alias(item):
-    """항목의 goal_id 별칭(정확 일치 전용). 없거나 자기 id 와 같으면 빈 문자열."""
+#   ④ 2026-11-19 ohoops 사이클14 (H-1): 단수 goal_id 와 함께 목록 goal_ids 도 읽는다. 결합 규칙은 이렇다.
+#      · 별칭 id 순서는 goal_id 다음 goal_ids 순서다. 빈 값·자기 id·중복은 뺀다. 각 id 는 ①처럼 정확 일치만 잡는다.
+#      · 나열한 goal 행이 ★하나라도 없으면★ 별칭을 쓰지 않는다(기록 누락으로 남는다 — 단수에서 행이 없을 때와 같다).
+#      · 행이 모두 있으면 전부 PASS 일 때만 PASS 다. 아니면 goal_ids 순서상 첫 번째 비-PASS 행의 status 를 쓴다.
+#      · ③은 그대로다 — 여러 goal 행이 PASS 여도 증거 필드는 그 AC 자신의 evidence 파일에서만 가져온다.
+#      · 단수(별칭 1개)일 때는 종전과 같은 행·같은 status·같은 문구가 나온다(_goal_alias 는 쉼표로 이은 표시 문자열).
+def _goal_alias_ids(item):
+    """항목의 goal 별칭 id 목록(정확 일치 전용). goal_id 다음 goal_ids 순서, 빈 값·자기 id·중복 제외."""
     if not isinstance(item, dict):
-        return ""
-    gid = str(item.get("goal_id") or "").strip()
+        return []
     iid = str(item.get("id") or item.get("ID") or item.get("name") or "").strip()
-    return gid if gid and gid != iid else ""
+    raw = [item.get("goal_id")]
+    multi = item.get("goal_ids")
+    if isinstance(multi, (list, tuple)):
+        raw.extend(g for g in multi if isinstance(g, (str, int)) and not isinstance(g, bool))
+    elif isinstance(multi, str):
+        raw.append(multi)
+    out = []
+    for g in raw:
+        s = str(g or "").strip()
+        if s and s != iid and s not in out:
+            out.append(s)
+    return out
+
+
+def _goal_alias(item):
+    """항목의 goal 별칭 표시 문자열(정확 일치 전용). 별칭이 여럿이면 쉼표로 잇는다. 없으면 빈 문자열."""
+    return ",".join(_goal_alias_ids(item))
+
+
+def _combine_goal_rows(goal_rows):
+    """여러 goal 행을 별칭 status 하나로 합친다. 1개면 그 행 그대로, 전부 PASS 면 PASS, 아니면 첫 비-PASS status."""
+    if len(goal_rows) == 1:
+        return goal_rows[0]
+    for row in goal_rows:
+        status = str(row.get("status", ""))
+        if status != "PASS":
+            return {"status": status}
+    return {"status": "PASS"}
 
 
 def _load_item_evidence(ev_map, item_id):
@@ -1903,11 +1992,14 @@ def _resolve_result(evidence_json, evidence_raw, item, ev_map=None):
         for row in rows:
             if str(row.get("id", "")) == item_id:
                 return row
-        gid = _goal_alias(item)
-        if gid:
+        gids = _goal_alias_ids(item)
+        if gids:
+            by_gid = {}
             for row in rows:
-                if str(row.get("id", "")) == gid:
-                    return _alias_record(item_id, gid, row, ev_map)
+                by_gid.setdefault(str(row.get("id", "")), row)
+            if all(g in by_gid for g in gids):
+                return _alias_record(item_id, ",".join(gids),
+                                     _combine_goal_rows([by_gid[g] for g in gids]), ev_map)
     return find_result(evidence_json, evidence_raw, item_id)
 
 
@@ -2056,8 +2148,7 @@ def _item_evidence_map(criteria_path):
             continue
         path = ev if os.path.isabs(ev) else os.path.join(str(base or os.path.dirname(criteria_path)), ev)
         mapping[str(item.get("id", ""))] = path
-        gid = _goal_alias(item)
-        if gid:
+        for gid in _goal_alias_ids(item):
             goal_keys.append((gid, path))
     # c177 결함1: 게이트 판정 행은 goal id 라 AC id 키로는 병합이 0건이었다. goal_id 로도 등록한다.
     #   AC id 키를 덮어쓰지 않고(정확 일치 키가 우선), 같은 goal 아래 AC 가 여럿이면 첫 항목만 등록한다.
@@ -2361,7 +2452,7 @@ def _load_ac_records(paths, criteria_path, gate_status):
                 continue
             item_gid = _goal_alias(items[rid])
             rec_gid = str(rec.get("goal_id") or "").strip()
-            if rec_gid and rec_gid != item_gid:
+            if rec_gid and rec_gid != item_gid and rec_gid not in _goal_alias_ids(items[rid]):
                 errors.append(f"{rid}: goal_id={rec_gid} ≠ criteria goal_id={item_gid or '(없음)'}")
                 continue
             seen.add(rid)
@@ -2596,9 +2687,11 @@ def emit_from_goal(args, config_dir, criteria_path, session_dir):
     ac_block = []
     for row in ac_rows:
         gid = row.get("goal_id", "")
-        if row["status"] == "PASS" and gid and gid in gate_status and gate_status[gid] != "PASS":
+        _bad_gids = [g for g in (s.strip() for s in str(gid or "").split(","))
+                     if g and g in gate_status and gate_status[g] != "PASS"]
+        if row["status"] == "PASS" and _bad_gids:
             ac_block.append({"id": row["id"], "status": "GOAL_NOT_PASS",
-                             "detail": f"goal {gid} 판정 {gate_status[gid]} — AC PASS 를 인정하지 않는다"})
+                             "detail": f"goal {_bad_gids[0]} 판정 {gate_status[_bad_gids[0]]} — AC PASS 를 인정하지 않는다"})
     item_rows.extend(ac_rows)
     # 사이클197 (c): 게이트 PASS 행에 결합된 기록이 NA(대응표 na 계열)면 미통과로 옮긴다 — 판정 status 는 게이트 것 유지.
     for row in item_rows:
@@ -2784,6 +2877,7 @@ def _acknowledge_partial(evidence_path, crud_items, ev_map=None):
     for item in crud_items:
         iid = str(item.get("id") or "").strip()
         gid = _goal_alias(item)
+        gids = _goal_alias_ids(item)
         if iid in np_ids or "*" in np_ids:
             lines.append(f"  - {iid}: 미통과로 기록됨(PARTIAL) — 저장 검증 미완료")
         elif iid in passed_ids:
@@ -2794,12 +2888,12 @@ def _acknowledge_partial(evidence_path, crud_items, ev_map=None):
             else:
                 ok = False
                 lines.append(f"  - {iid}: PASS 로 기록됐으나 write_log+상태변화 증거 없음 — 거부")
-        elif gid and gid in np_ids:
+        elif gids and any(g in np_ids for g in gids):
             lines.append(f"  - {iid}: goal {gid} 미통과로 기록됨(PARTIAL, 별칭 정확 일치) — 저장 검증 미완료")
-        elif gid and gid in passed_ids:
+        elif gids and all(g in passed_ids for g in gids):
             rec = results.get(iid)
-            if rec is None and gid in results:
-                rec = _alias_record(iid, gid, results[gid], ev_map)
+            if rec is None and all(g in results for g in gids):
+                rec = _alias_record(iid, gid, _combine_goal_rows([results[g] for g in gids]), ev_map)
             if has_write_log_evidence(rec) and has_state_change_evidence(rec):
                 lines.append(f"  - {iid}: goal {gid} PASS(별칭) + 이 AC 의 CRUD 증거 확인")
                 passed_items.append(item)
@@ -3281,7 +3375,7 @@ def main():
     # ★goal.json 폴백★ (사이클142 B3 — F-CRUD-1 이 goal.json 계약을 인식하게 한다)
     #   ⚠️ ★기존 경로를 건드리지 않는다★ — acceptance_criteria.json 이 ★있으면★
     #     이 블록은 통째로 건너뛰므로 종전 동작과 100% 동일하다.
-    #   goal.json 방식 계약(oto/oroof, 구 oralph)은 acceptance_criteria.json 을 산출하지 않아
+    #   goal.json 방식 계약(oto/oroof)은 acceptance_criteria.json 을 산출하지 않아
     #   아래 tier 차단에 걸려 면제 분기까지 도달하지 못했다. 그 공백만 메운다.
     #   ★면제를 주는 것이 아니라 번역이다★ — CRUD 판정은 기존 로직이 그대로 한다.
     goal_criteria_data = None

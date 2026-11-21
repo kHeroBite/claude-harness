@@ -213,6 +213,11 @@
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_http_server_bind_guard.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 5 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_gate_skip_commit_gate.sh",
+            "timeout": 8
           }
         ]
       },
@@ -397,8 +402,8 @@
           },
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 13 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_done_gate.sh",
-            "timeout": 20
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 30 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_done_gate.sh",
+            "timeout": 35
           },
           {
             "type": "command",
@@ -456,6 +461,11 @@
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 7.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_ointaug_turn_gate.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 7.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_oia_ingress_gate.sh --mode=warn",
+            "timeout": 10
           }
         ]
       },
@@ -476,6 +486,16 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_oio_bash_duration_guard.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|mcp__oio__bash_exec|Monitor",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 closed_ro ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_kill_negpid_guard.sh",
             "timeout": 5
           }
         ]
@@ -517,6 +537,25 @@
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_wt_guard.sh",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__oio__dir_create|mcp__oio__file_write|mcp__oio__file_copy|mcp__oio__file_move|mcp__oio__dir_move|mcp__oio__bash_exec",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_layout_policy_warn.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|mcp__oio__bash_exec",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_build_output_guard.sh"
           }
         ]
       }
@@ -809,6 +848,15 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "mcp__oio__file_write|mcp__oio__file_edit|mcp__oio__file_copy|mcp__oio__file_move|mcp__oio__file_rename|mcp__oio__file_delete|mcp__oio__dir_create|mcp__oio__dir_delete|mcp__oio__dir_move|mcp__oio__dir_rename|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/PostToolUse_file_ledger.sh"
+          }
+        ]
       }
     ],
     "PreCompact": [
@@ -872,6 +920,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/SessionStart_disk_warn.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SubagentStop": [
@@ -887,7 +945,7 @@
     ],
     "StopFailure": [
       {
-        "matcher": "authentication_failed|oauth_org_not_allowed",
+        "matcher": "authentication_failed|oauth_org_not_allowed|rate_limit",
         "hooks": [
           {
             "type": "command",
@@ -913,6 +971,11 @@
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/Stop_oto_residual_guard.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/Stop_post_ask_guard.sh",
             "timeout": 5
           },
           {

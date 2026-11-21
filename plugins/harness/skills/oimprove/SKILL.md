@@ -1,6 +1,6 @@
 ---
 name: oimprove
-description: 코드베이스 부채 정리 요청 시 사용. 수일~수주 누적된 모듈 단순화/중복 제거/네이밍 일관성/순환의존성 검사. 도메인 언어(PROJECT.md) 정합성 검증. oinsights(세션 메타분석)와 분리 — 코드 자체 정리 전담. odev_simplify(직후 정리)와 차별화 — 누적된 부채 청소. 트리거 키워드 — '리팩토링', '정리', '청소', '부채 갚기', '코드 개선', '모듈 단순화'. Auto-activates when: codebase debt cleanup, accumulated refactoring, module simplification.
+description: 코드베이스 부채 정리 요청 시 사용. 수일~수주 누적된 모듈 단순화/중복 제거/네이밍 일관성/순환의존성 검사. 도메인 언어(PROJECT.md) 정합성 검증. oinsights(세션 메타분석)와 분리 — 코드 자체 정리 전담. odev_simplify(직후 정리)와 차별화 — 누적된 부채 청소.
 invocation:
   user_callable: true
   pipeline_callable: false

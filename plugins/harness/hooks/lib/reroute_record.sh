@@ -1,13 +1,13 @@
 #!/bin/sh
 # 역방향 상태 전이를 reroute_log·pipeline_events·reroute_count 에 자동 기록하는 공용 라이브러리
 #
-# 출처: conv_179065014644_r3 (oralph 3회차) hook (b) — AC-043, 계획 §5-2, review-3 C2
+# 출처: conv_179065014644_r3 (oroof 3회차 — 당시 구 이름) hook (b) — AC-043, 계획 §5-2, review-3 C2
 #
 # 공용 함수:
 #   reroute_observe SESSION_DIR FROM TO SOURCE REASON
 #       state 전이 1건을 관찰한다. FROM 이 비면 SESSION_DIR/.state_seen 을 쓴다.
 #       · 순방향·동일·IDLE/EARLY_TERM/ERROR 행 → .state_seen 만 갱신
-#       · FINISH→PLAN/DEV ∧ status 에 ROOF(구 RALPH 병기) → pipeline_events ROOF_REENTRY (count 불변)
+#       · FINISH→PLAN/DEV ∧ status 에 ROOF → pipeline_events ROOF_REENTRY (count 불변)
 #       · DONE/FINISH→DEV ∧ (auto_loop_active ∨ plans/phase_batches.json)
 #                                                  → pipeline_events BATCH_ADVANCE (count 불변)
 #       · 그 밖의 역전이:
@@ -264,8 +264,7 @@ _rr_observe_main() {
 # status 파일에 ROOF 토큰이 있는가 (형식: 파이프 OR, 예 "PAUSE|ROOF")
 _rr_has_roof() {
   [ -f "$1/status" ] || return 1
-  # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정)
-  tr '|' '\n' < "$1/status" 2>/dev/null | tr -d ' \t\r' | grep -qxE '(ROOF|RALPH)'
+  tr '|' '\n' < "$1/status" 2>/dev/null | tr -d ' \t\r' | grep -qx 'ROOF'
 }
 
 # Phase Batch 진행 중인가 (auto_loop_active 또는 plans/phase_batches.json)

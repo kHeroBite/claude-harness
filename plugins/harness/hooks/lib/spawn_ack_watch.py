@@ -23,6 +23,11 @@ PostToolUse:Agent (asyncRewake) 에서 호출된다. 진입점은 PostToolUse_Ag
     - ★소실 원인(Claude Code 런타임의 팀원 프로세스 기동·유지 실패, 정체 중 동시 spawn 직후 발생)은 하네스 밖이라
       고칠 수 없다.★ 이 엔진은 감지·복구 안내(TaskStop 후 같은 역할 재spawn)만 한다.
 
+  sweep 종료 사유 안내 (2026-11-15 [SWEEP-REASON]):
+    - 경보 직전 자기 세션 logs/orphan_agent_sweep.log 에서 그 이름의 KILLED 줄(spawn 시각 -5초 이후)을 찾는다.
+    - 있으면 런타임 소실 문구 대신 sweep 사유(reason·state)와 "메인 state 를 PLAN 이상으로 올린 뒤 spawn" 을 안내한다.
+    - 실측: 2026-11-14 21:35:22 KILLED name=oguardfix-4 reason=idle_state state=IDLE 를 런타임 소실로 안내해 같은 원인으로 3회 헛 재spawn 했다.
+
 한계(정직 표기): 프로세스가 떠 있고 inbox 가 빈 배열인데 첫 지시가 실제로는 다른 경로에서 유실된 경우는
 이 엔진이 구별할 수 없다 (관측 가능한 신호가 없다). 리드가 TaskStop 으로 의도적으로 멈춘 팀원도 inbox 에
 shutdown_request 가 없으므로 소실 경보가 날 수 있다(경보 문구에 '의도한 중지면 무시' 를 적는다).
@@ -219,6 +224,58 @@ RESPAWN_HINT = (
 )
 
 
+SWEEP_RE = re.compile(r"^\[([^\]]+)\] KILLED pane=\S+ name=(\S+) reason=(\S+) state=(\S+)")
+SWEEP_TAIL = 262144
+
+
+def find_sweep_kill(name, sid, spawn_ts):
+    """[SWEEP-REASON] 자기 세션 orphan_agent_sweep.log 에서 이번 인스턴스(spawn_ts-5초 이후)의 KILLED 줄을 찾는다.
+    반환: (시각 문자열, reason, state) 또는 None. 자기 sid 디렉터리만 읽는다(세션 격리). 판독 실패는 None."""
+    if not name or "/" in name or "\\" in name or ".." in name:
+        return None
+    try:
+        floor = float(spawn_ts) - 5
+    except (TypeError, ValueError):
+        return None
+    found = None
+    for base in _candidate_bases():
+        path = os.path.join(base, "session-env", sid, "logs", "orphan_agent_sweep.log")
+        try:
+            size = os.path.getsize(path)
+            with open(path, "rb") as f:
+                if size > SWEEP_TAIL:
+                    f.seek(size - SWEEP_TAIL)
+                    f.readline()
+                data = f.read().decode("utf-8", "replace")
+        except OSError:
+            continue
+        for ln in data.splitlines():
+            m = SWEEP_RE.match(ln)
+            if not m or m.group(2) != name:
+                continue
+            try:
+                ts = datetime.fromisoformat(m.group(1)).timestamp()
+            except ValueError:
+                continue
+            if ts >= floor:
+                found = (m.group(1), m.group(3), m.group(4))
+    return found
+
+
+def sweep_message(name, kill):
+    when, reason, state = kill
+    msg = (
+        "⚠️ [spawn-ack] {n} 은 런타임 소실이 아니라 Stop orphan sweep 이 종료했습니다 "
+        "(orphan_agent_sweep.log: {w} KILLED reason={r} state={s})."
+    ).format(n=name, w=when, r=reason, s=state)
+    if reason == "idle_state" or state == "IDLE":
+        msg += (" 메인 state 가 IDLE 이면 턴이 끝날 때마다 sweep 이 팀원을 정리하므로, 같은 상태로 다시 spawn 하면 또 종료됩니다."
+                " 메인 state 를 PLAN 이상으로 올린 뒤 spawn 하세요(ok 파이프라인 진입 또는 state_transition).")
+    else:
+        msg += " sweep 사유를 확인하고 원인을 없앤 뒤 다시 spawn 하세요."
+    return msg
+
+
 def read_load1():
     """/proc/loadavg 1분값 문자열. 판독 실패 시 '?'."""
     try:
@@ -400,9 +457,10 @@ def watch_alive(name, team, sid, ack_elapsed, start, interval, spawn_ts=None):
             log_line(sid, "live_end name={} team={} reason=shutdown_ack".format(name, team))
             return 0
         load1 = read_load1()
-        log_line(sid, "alert name={} team={} elapsed={}s reason=lost_after_ack after_ack={}s load={}".format(
-            name, team, int(elapsed), int(elapsed - ack_elapsed), load1))
-        sys.stderr.write(lost_message(name, elapsed - ack_elapsed, load1) + "\n")
+        kill = find_sweep_kill(name, sid, spawn_ts)
+        log_line(sid, "alert name={} team={} elapsed={}s reason=lost_after_ack after_ack={}s load={}{}".format(
+            name, team, int(elapsed), int(elapsed - ack_elapsed), load1, " swept=" + kill[1] if kill else ""))
+        sys.stderr.write((sweep_message(name, kill) if kill else lost_message(name, elapsed - ack_elapsed, load1)) + "\n")
         return 2
 
 
@@ -439,15 +497,17 @@ def watch(name, team, sid):
         else:
             inbox_desc = "삭제됨" if seen_pending else "부재"
             if seen_pending:
-                msg = alert_message(name, elapsed, inbox_desc, alive)
-                log_line(sid, "alert name={} team={} elapsed={}s inbox=deleted alive={}".format(
-                    name, team, int(elapsed), int(alive)))
+                kill = None if alive else find_sweep_kill(name, sid, spawn_ts)
+                msg = sweep_message(name, kill) if kill else alert_message(name, elapsed, inbox_desc, alive)
+                log_line(sid, "alert name={} team={} elapsed={}s inbox=deleted alive={}{}".format(
+                    name, team, int(elapsed), int(alive), " swept=" + kill[1] if kill else ""))
                 sys.stderr.write(msg + "\n")
                 return 2
         if elapsed >= wait:
-            msg = alert_message(name, elapsed, inbox_desc, alive)
-            log_line(sid, "alert name={} team={} elapsed={}s inbox={} alive={}".format(
-                name, team, int(elapsed), inbox_desc, int(alive)))
+            kill = None if alive else find_sweep_kill(name, sid, spawn_ts)
+            msg = sweep_message(name, kill) if kill else alert_message(name, elapsed, inbox_desc, alive)
+            log_line(sid, "alert name={} team={} elapsed={}s inbox={} alive={}{}".format(
+                name, team, int(elapsed), inbox_desc, int(alive), " swept=" + kill[1] if kill else ""))
             sys.stderr.write(msg + "\n")
             return 2
         time.sleep(interval)

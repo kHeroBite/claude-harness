@@ -5,12 +5,12 @@
 #   단계파일(한 줄 = 한 단계, # 주석 허용): 단계이름|셸명령
 #     명령 안에서 $ACCT_TAG $ACCT_ID $ACCT_PW $ACCT_NAME $ACCT_ROLE $STEP_OUT 을 쓸 수 있다.
 #     단계이름 앞에 '!' 를 붙이면 필수 단계 — 실패 시 그 계정의 남은 단계를 건너뛴다.
-# 환경변수: OUT(기본 ./otest_mobile_out). 계정 로그 $OUT/chain_<TAG>.log, 요약 $OUT/chain_summary.tsv
+# 환경변수: OUT(기본 ${OTEST_MOBILE_OUT:-${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out}). 계정 로그 $OUT/chain_<TAG>.log, 요약 $OUT/chain_summary.tsv
 # 원칙: 같은 기기에서 계정을 병렬로 돌리지 않는다(로그인 세션 충돌). 병렬은 기기(AVD)를 나눠서만 한다.
 export LC_ALL=C.UTF-8
 ACC=$1; STEPS=$2; ONLY=${3:-}
 [ -f "$ACC" ] && [ -f "$STEPS" ] || { echo "사용: acct_chain.sh <계정.tsv> <단계.txt> [TAG필터]" >&2; exit 2; }
-OUT=${OUT:-./otest_mobile_out}; mkdir -p "$OUT"; SUM=$OUT/chain_summary.tsv
+OUT=${OUT:-${OTEST_MOBILE_OUT:-${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out}}; mkdir -p "$OUT"; SUM=$OUT/chain_summary.tsv
 [ -f "$SUM" ] || printf "time\ttag\tstep\trc\tsec\n" > "$SUM"
 total_fail=0
 while IFS=$'\t' read -r TAG ID PW NAME ROLE; do

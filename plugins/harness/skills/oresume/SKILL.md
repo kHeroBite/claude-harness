@@ -158,7 +158,7 @@ Step 8: 재개 실행 — 단계별 spawn + 파이프라인 복귀
            근거: 정규 파일을 공백 아닌 내용으로 덮어쓰는 것은 write_guard H-1 대상이 아니다(사이클194 (e)). shutdown_sent=true 는 full_task_team_guard L-DUP1 이 명시한 통과 경로이고, 재기동으로 옛 프로세스가 전부 죽었으므로 사실 표기다.
            금지: agents/<name> 삭제·copy·move·rename·이름 변경, <name>.failed 마커 위조, 팀원 이름 바꾸기 우회. 같은 이름 재spawn 이 정답이며 차단되면 L-597 로 보고하고 대기한다.
            boot_changed==false 이면 옛 pane 이 살아 있을 수 있으므로 무효화하지 않고 L-DUP1 판정을 그대로 받는다.
-       status 는 아래 메타 복원이 보존 문자열(ROOF 포함, 구 세션의 RALPH 도 그대로 — ROOF-COMPAT)을 그대로 복원하므로 status_add 를 따로 부르지 않는다. 부른다면 bash -c 'source …state_machine.sh; status_add …' 로만 부른다(dash).
+       status 는 아래 메타 복원이 보존 문자열(ROOF 포함)을 그대로 복원하므로 status_add 를 따로 부르지 않는다. 부른다면 bash -c 'source …state_machine.sh; status_add …' 로만 부른다(dash).
     3. 메타 복원 — 스크립트는 메타를 직접 쓰지 않는다(write_guard Fix 3·O7). 메인이 3-0 다음에 순서대로 적는다.
        mcp__oio__session_state(uuid=SELF_UUID, key="conv_id",        value=restore.conv_id,        force=True)
        mcp__oio__session_state(uuid=SELF_UUID, key="classification", value=restore.classification, force=True)  # 빈값이면 생략
@@ -168,6 +168,13 @@ Step 8: 재개 실행 — 단계별 spawn + 파이프라인 복귀
          # team_name_current 가 빈값이면(소유 팀 없음·모호) 쓰지 않는다 — §(b) fail-closed. Step 8 사전조건_2 가 팀을 새로 만든다.
        mcp__oio__session_state(uuid=SELF_UUID, key="state",          value=restore.state,          force=True)  # ★state 는 마지막★
        state 기록이 hook(oto/done_gate 등)에 막히면 직전 단계(DEV)로 기록하고 Step 8 이 그 단계부터 다시 밟는다.
+    3-1. 종료 마커 처리 (oshutdown 이 남긴 경우 — 팀원 재spawn 보다 먼저):
+       조회: restore 대상 보존 사본 폴더(--check 출력 preserve_dir)의 `shutdown/shutdown_marker.json`, 없으면 세션 폴더의 `shutdown/shutdown_marker.json`. 둘 다 없으면 이 항목은 건너뛴다(자동 재기동 복원).
+       (a) 마커를 읽어 saved_at·state_line·teammates·handoff_files·git 요약을 1줄로 보고한다. 마커의 conv_id 가 restore.conv_id 와 다르면 보고만 하고 재개 대상은 restore 를 따른다.
+       (b) status 에서 PAUSE 토큰을 제거한다. 복원된 status(예 `PAUSE|ROOF`)를 그대로 두면 재개가 막힌다. 방법은 메타 복원 단계의 status 기록에서 PAUSE 만 뺀 값을 쓰는 것이다(ROOF 등 나머지 토큰은 유지).
+       (c) handoff_files 의 각 인계 기록(`<이름>_handoff.md`)은 같은 이름 팀원의 재spawn 프롬프트(work/respawn/<이름>.md 와 함께)에 "이전 인계 기록" 으로 그대로 덧붙인다. 팀원 대화 원본은 복원되지 않으므로 이 기록이 중단 지점의 근거다.
+       (d) git 요약에 미커밋 변경이 있으면 wip 폴더의 `tracked_changes.txt`·`untracked_files.txt` 와 현재 `git status` 를 대조해 사라진 변경이 없는지 확인하고, 사라졌으면 `tracked.patch` 위치를 보고한다. 자동 적용(git apply)은 하지 않는다.
+       (e) 재개에 성공하면 마커 파일을 `shutdown_marker.consumed.json` 으로 이름을 바꾼다(재소비 방지).
     4. 출력(1줄): "🔁 [재기동 복원] conv_id={conv_id} state={state} last_event={last_event} 재spawn 대상 {n}명(완료 {m}명 제외) auto={restore.auto|-} goal={복원|유지|없음} 서브 {len(plan.subagents)}명"
     4-1. 서브에이전트 재개: plan.subagents 각 원소에 SendMessage(to=<agent_id>, message="재기동으로 중단됐다. 같은 지시로 이어서 진행하고 결과를 보고하라.") 를 보낸다.
        정직 고지: 프로세스 재시작(--continue) 뒤 agentId 로 재개가 되는지는 이 하네스에서 실측하지 않았다(추정). 실패하면 그 agent_id 와 transcript_hint 를 보고에 남기고, 그 서브에이전트의 일은 메인이 계획서 기준으로 다시 수행한다.

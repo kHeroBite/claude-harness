@@ -1,6 +1,6 @@
 ---
 name: ok_pipeline
-description: "코드 수정 오케스트레이션 파이프라인 (o2~o5 tier 기반). 팀 자동 생성(Agent team_name 지정), 에이전트 등록, 상태 전파, oplan/odev/otest/odone spawn 절차, 역라우팅 포함. Auto-activates when: 분류 == o2~o5일 때 ok 메인에서 Skill('ok_pipeline') 호출."
+description: "코드 수정 오케스트레이션 파이프라인 (o2~o5 tier 기반). 팀 자동 생성(Agent team_name 지정), 에이전트 등록, 상태 전파, oplan/odev/otest/odone spawn 절차, 역라우팅 포함."
 invocation:
   user_callable: false
   pipeline_callable: true
@@ -163,7 +163,7 @@ o2_오케스트레이션:
         # classification이 O2로 남으면 otest_done_guard가 O2로 판정 → otest 스킵 → 승격 무의미
         배너_재출력: "🔄 o2→o3 동적 승격 — classification=O3으로 갱신 완료"
   evidence_경로: o2는 otest_evidence 미실행 — otest_done 마커 없음. ofinish는 o2에서 otest_done 마커를 검증하지 않음 (obr 결과로 대체).
-  3단계_ofinish: 메인이 직접 실행 (Step 1.5 경량 교훈 + Step 7.5 경량 커밋)
+  3단계_ofinish: 메인이 Skill('ofinish') 호출로 직접 실행 (Step 1.5 경량 교훈 + Step 7.5 경량 커밋)
 ```
 
 ## 코드 수정 오케스트레이션
@@ -267,8 +267,14 @@ oplan_산출물_검증 (ok_pipeline 진입 직후):
   4. 규모판정 기록: mcp__oio__session_state(uuid="${UUID}", key="classification", value="O{N}")
   5. 체크포인트 검증: bash ${HARNESS_HOME:-$HOME/.harness}/current/hooks/checkpoint_verify.sh "{팀명}" 1 "PLAN완료→DEV진입" "${UUID}"
   5.5. checkpoint_기록: mcp__oio__bash_exec(command='bash ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/checkpoint_write.sh "${UUID}" "PLAN_DONE" "PLAN" "" "" ""')
+  5.6. design_contract 전달·게이트 연결 (o3 조건부·o4·o5 — design-contract/1, 스키마 `.claude/config/design_contract.schema.json`):
+     - oplan 이 design 단계에서 세션 `design/design_contract.json` 을 쓴다. 필수 필드는 schema·conv_id·tier(o3|o4|o5)·interfaces[](name·owner·consumers)·ownership[](path_glob·owner·write_window·via)·tests[](id·path·kind·ac_ids)이고, 선택 필드는 test_axes.ui({required, reason})이다.
+     - phase_step 기록(보조 축, 기록 주체는 스킬이고 hook 은 읽기만 한다): oplan 이 analyze→plan→design 을 쓰고, 메인은 design_contract 존재와 ownership 겹침 0 을 확인한 뒤 phase_step=build 를 쓴다(첫 odev spawn 직전, 아래 2단계 spawn_직전과 같은 시점). 파일이 없으면 지금처럼 동작한다.
+     - 게이트 연결: PLAN→DEV 전이는 dev_ac_gate 가 design_contract 의 존재와 스키마를 검사한다. o4·o5 는 없거나 ownership 이 겹치면 차단, o3 는 경고만 낸다(시범 1주기는 경고). 게이트가 없는 tier 는 자율 준수에 의존한다.
+     - 전달: odev 프롬프트에 design_contract 경로와 팀원별 ownership·배정 계약 시험(tests[].id)을 넣는다. odev 는 이것으로 sprint_contract 를 대신하며, design_contract 가 없을 때만 sprint_contract 를 만든다.
+     - 계약 변경이 필요하면 state 는 DEV 로 두고 phase_step 만 design 으로 되돌린 뒤 계약 시험 red 를 다시 기록하고 build 로 복귀한다. otest_verify 는 이 계약을 대조한다.
   6. file_assignment 버전 관리 (역라우팅 대비)
-     - 역라우팅·oi 수정·사이클 연장마다 file_assignment.json 을 다시 쓴다(version +1). 기준은 git status 와 각 work/*_result.json 의 files_modified 다.
+     - 역라우팅·라우터 모드 수정·사이클 연장마다 file_assignment.json 을 다시 쓴다(version +1). 기준은 git status 와 각 work/*_result.json 의 files_modified 다.
      - 삭제·원복된 파일은 빼고, 새로 생긴 파일은 넣는다. 파일은 마지막 수정자 1명이 소유한다.
      - 배정표를 갱신하지 않으면 F-CRUD-1 판정기가 FAIL 한다(L-581, conv_179163042411 역라우팅 #3).
   6.5. phase_batches 초기화 (Multi-Phase Auto-Loop 준비):
@@ -416,6 +422,7 @@ o5_토론_절차:
 # [L-030] spawn_직전은 Agent 호출 직전 반드시 실행 (생략 시 STATE=PLAN → HOOK_BLOCK_PIPELINE_ORDER)
 spawn_직전 (진입 기반 — L-030 절대 생략 금지):
   1. 상태 전파: mcp__oio__session_state(uuid="${UUID}", key="state", value="DEV")
+     - design_contract 가 있으면(1단계 5.6) phase_step 을 build 로 기록한다(`${UUID}/phase_step`). 단위 시험 단계는 odev 가 unit 으로 바꿨다 build 로 되돌린다.
   2. 작업 폴더 확보 (다중 세션 git 정책 — 메인, 첫 odev spawn 직전 1회):
      - 대상 저장소가 정책 적용 대상(git 저장소 + 커밋 1개 이상 + 저장소 루트에 .claude/ + INFRA-FIELDS git_worktree 가 off 아님)이고 추적 파일을 고칠 작업이면, 메인이 공식 EnterWorktree(name=<세션명>) 를 호출한다. 세션명은 tmux 세션명에서 claude- 접두어를 뗀 값이며 없으면 6자 임의 값이다.
      - 이미 worktree 안이면 재호출하지 않는다. 사이클마다 같은 worktree 를 재사용한다.
@@ -427,6 +434,7 @@ spawn_직전 (진입 기반 — L-030 절대 생략 금지):
      - 착수 전 `python3 <hooks>/lib/wt_lib.py audit --repo <저장소>` 로 잔류 worktree 의 미커밋(tracked·untracked)·unique_commits·shells 를 확인한다. 값이 있으면 보고만 하고 지우지 않는다.
   3. 배정표 점검 (팀원 간 협업 — 팀원 spawn 직전 1회): `python3 <AI>/.claude/scripts/collab_board.py assign-lint --assign $HOME/.claude/session-env/${UUID}/file_assignment.json`
      - rc=1(FAIL)이면 소유자 중복·빈 배정·디렉터리 표기·파일 수 상한 위반이 있다. 배정표를 고친 뒤(version +1) 다시 돌리고 spawn 한다.
+     - 시험 파일(경로 `/tests/` 또는 이름 `test_*`)은 파일 수 상한(`--max-files`)에서 뺀다. 전체 수는 상한의 2배를 넘으면 `TOO_MANY_TOTAL` 이다.
 
 실행: Agent(subagent_type="general-purpose", team_name="{팀명}", name="odev-{N}", model="sonnet", mode="bypassPermissions", prompt="...")
 # ⚠️ 필수: team_name= 파라미터 반드시 포함. 누락 시 hook 차단됨. 팀은 첫 Agent 호출 시 자동 생성되며 소멸하지 않으므로 별도 사전 생성 불필요.
@@ -678,8 +686,8 @@ checkpoint_기록_TEST_START: mcp__oio__bash_exec(command='bash ${HARNESS_HOME:-
   3. 프로젝트 컨텍스트: "프로젝트 인프라는 INFRA.md 참조(경로는 프롬프트의 [INFRA_INJECT] 줄)"  # 팀에이전트가 실행할 텍스트
   4. 대화ID: "대화ID: {CONV_ID}"
   5. UI_테스트_필수 (L-240): UI 파일(.xaml/Designer.cs/View*.cs/ViewModel*.cs) 변경 포함 시
-       - o3/o4: "Skill('otestuiwinforms') 필수 실행"
-       - o5: "Skill('otestuiwinforms') + Skill('otestui') 필수 실행" (UI 테스트 필수)
+       - o3/o4: "Skill('otest_winforms_bg') 필수 실행"
+       - o5: "Skill('otest_winforms_bg') + Skill('otest_ux') 필수 실행" (UI 테스트 필수)
 대기: otest 완료 (3단계: otest_infra → otest_verify → otest_evidence) — Agent 도구 반환 대기
 비정상_반환_처리: Agent 반환 시 완료 보고 없으면 → 재spawn 1회 시도 (reroute_count +1)
 실패_시: odebug 호출 → 수정 → otest 재실행. 빌드 실패 시 odev 역라우팅 (→ 역라우팅 섹션 참조)
@@ -688,9 +696,9 @@ otest 완료 후:
   0.5. auto/ROOF 잔여 계약 보고 확인 (otest_verify "auto/ROOF DONE 전 잔여 계약 검증" 절차 결과 —
        신규 2026-08-29, otest_verify/SKILL.md 참조):
        otest가 "[otest] auto/ROOF 잔여 계약 미충족" 메시지를 보냈으면 (auto=ON 또는
-       status에 ROOF(구 RALPH 포함 — ROOF-COMPAT) 없는 세션은 이 메시지 자체가 발생하지 않음 — 무조건 통과):
+       status에 ROOF 없는 세션은 이 메시지 자체가 발생하지 않음 — 무조건 통과):
          a. mcp__oio__session_state(uuid="${UUID}", key="state", value="PLAN")
-         b. oroof_active(또는 oroof_active.json; 구 세션은 oralph_active(.json) — ROOF-COMPAT, deprecation window 1주기) current_iteration을 +1 하여 재기록
+         b. oroof_active(또는 oroof_active.json) current_iteration을 +1 하여 재기록
             (mcp__oio__file_read로 기존 JSON 읽은 뒤 current_iteration만 갱신,
              mcp__oio__file_write overwrite=true — 신규 카운터 생성 금지)
          c. oplan 팀에이전트 재spawn (Agent name="oplan-{N}", team_name="{팀명}", model="sonnet",
@@ -1116,7 +1124,7 @@ except Exception as e:
         Step 5: ofinish 진입
 
     사용자_인터럽트:
-      방법: 파이프라인 활성 중 사용자 "중단" 감지 (oi는 IDLE 전용이므로 파이프라인 직접 처리)
+      방법: 파이프라인 활성 중 사용자 "중단" 감지 (입력 분류는 oia inflight 라우팅이 하고, 중단 처리는 파이프라인이 직접 한다)
       동작: current_phase_batch에 "ABORT" 기록 → 4.5단계에서 감지 → ofinish 진입
       cleanup: ofinish 진입 전 rm -f $HOME/.claude/session-env/${UUID}/auto_loop_active
 
@@ -1257,6 +1265,12 @@ except Exception as e:
 - `TeammateIdle_report_guard.sh`(TeammateIdle hook)가 이번 턴 무보고를 감지하면 exit 2 로 턴을 이어가게 한다. 같은 턴에서 최대 2회(`TRG_MAX_BLOCKS`) 차단한 뒤에는 silent 로 기록하고 놓아준다(무한 루프 방지).
 - 기록 파일은 `session-env/${UUID}/teammate_turn/{이름}.json` 이다. 스위치는 전역 `touch ${HARNESS_HOME:-$HOME/.harness}/current/hooks/.teammate_report_guard_off`, 세션 `session-env/${UUID}/teammate_report_guard_mode`(off|warn|block) 이다.
 
+### 리드 맥락 보충 규칙
+
+- 단계 전이나 결정 변경이 이미 작업 중인 특정 팀원에게 영향을 줄 때만, 리드가 그 팀원에게 SendMessage 1건으로 바뀐 내용과 근거를 먼저 알린다.
+- 메시지를 무조건 늘리지 않는다. 영향 팀원이 있는 일이 생겼을 때만 보낸다.
+- 근거는 Anthropic "Building agents: When to fold subagents into your main agent loop"(2026-10-22)이며, 이 글은 인계(handoff) 때 정보가 손실되는 것을 원인으로 지목한다.
+
 ### 완료 = 즉시 shutdown 원칙
 
 - 완료 보고를 받으면 **바로** 그 팀원에게 shutdown_request 를 보낸다. "나중에 쓸지도 모른다"는 이유로 남겨두지 않는다.
@@ -1284,10 +1298,10 @@ except Exception as e:
 4. **④ reroute_count 미증가**: 인프라 장애이므로 역라우팅 횟수에 넣지 않는다. 같은 역할이 연속 2회 실패하면 조기 종료하고 사용자에게 보고한다(기존 fallback 과 같다).
 5. **⑤ 교훈 위임**: 같은 원인이 2회 이상 반복되면 odone 이 LESSONS 에 교훈을 기록한다.
 
-### 팀원 교대 절차 (장기 팀원 메모리 누적 방지)
+### 팀원 교대 절차
 
 - 기본 원칙은 **작업 1건 = 팀원 1개**다. 보고 후 즉시 shutdown 하며(위 "완료 = 즉시 shutdown 원칙"), 같은 팀원에 작업을 계속 얹지 않는다.
-- 장기 팀원(생존 90분 이상 또는 RSS 1200MB 이상)은 교대를 권고한다. 순서는 다음과 같다.
+- 맥락이 크게 쌓였거나 무거워진 팀원을 바꿔야 할 때는 리더가 필요할 때 수동으로 교대한다(`/orespawn`·`/pload` 점검). 자동 교대 권고는 효용이 없어 폐기했다(ADR-080). 순서는 다음과 같다.
   1. **인계 파일 작성**: 선임이 `session-env/${UUID}/plans/handoff_{이름}.md` 에 완료·미완 항목, 수정 파일, 막힌 점, 다음 단계를 남긴다.
   2. **후임 spawn**: 이름은 `{역할}-{N+1}`, model·team_name 은 선임과 같게 하고 프롬프트에 인계 파일 경로와 "완료분 재실행 금지"를 넣는다.
   3. **선임 shutdown**: 후임의 첫 보고를 확인한 뒤 선임에게 shutdown_request 를 보낸다.
@@ -1620,7 +1634,7 @@ Fallback (spawn 위임 실패 시):
   - 완료된 팀에이전트에 shutdown_request 미발송 (L-205: 즉시 발송 필수)
   - 메인에서 pane 소멸 확인/oill PID 수행 (ofinish에 위임)
   - otest 에이전트 spawn 프롬프트에 "사용자 수동 테스트 예정", "배포 스킵", "런타임 스킵" 등 테스트 단계 생략 지시 금지 (L-232: 모든 프로젝트에서 otest가 직접 build→deploy→run→quality 전 단계 수행)
-  - UI 파일 변경 포함 시 otestuiwinforms 누락 (L-240: o3/o4=otestuiwinforms 필수, o5=otestuiwinforms+otestui 필수)
+  - UI 파일 변경 포함 시 otest_winforms_bg 누락 (L-240: o3/o4=otest_winforms_bg 필수, o5=otest_winforms_bg+otest_ux 필수)
   - ok 로딩 후 oplan spawn 전 코드 탐색 (L-248 — serena/Grep/Glob/Read 등 탐색 도구 사용 금지. ok는 분류+spawn만 수행, 코드 탐색은 oplan 역할)
 ```
 

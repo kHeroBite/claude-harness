@@ -148,6 +148,12 @@ unblock3 남은 git 예외 전면 해제(사용자 지시 2026-10-27 13:04 "남�
   유지(정직 고지): 비 git 쓰기 구간(git status; rm <가드 파일>)·git 구간의 리다이렉트 쓰기·비상 스위치 생성 판정·파일 도구 자기 보호·
      git 없는 단독 deploy.sh·bash -c '…git…' 안쪽(바깥이 bash — 가정 1)·따옴표 혼동 소지 명령은 종전 판정. pdg_hook 래퍼 fail-closed 유지.
 
+pdg-ovb1 읽기 전용 python 스크립트 인자 과차단 해소(odev-30 2026-11-11, TODO-056 D-6 — 사용자 지시 "/oguard 과차단에 막히는 것은 해결하라"):
+  _self_ext_ok 가 `python3 [-BISEsuOq]… <스크립트.py> 인자…` 구간을 받는다 — 스크립트 본문 AST 가 허용 import(_PYRO_MODS)·읽기 모드
+  open·sys.stdout/stderr 출력만 쓰고(_pyro_src_ok), 스크립트가 가드 파일이 아니며, 상대경로면 cd 추적 후보 전부에서 판정한 파일만
+  실행될 때. -I 가 없으면 스크립트 폴더의 모듈 가림 파일(import 이름·sitecustomize)이 없어야 한다. 나머지 구간 판정은 종전과 같다.
+  잔존 한계: 판정 뒤 스크립트 교체 경쟁(같은 uid)·사용자 site-packages usercustomize 는 판정 밖이다.
+
 비상 해제: <hook 디렉토리>/DISABLE_PROD_DEPLOY_GUARD 파일, mtime 이 TTL(30분) 이내일 때만 유효(가드 전체 BYPASS).
   환경변수 우회는 없다(에이전트가 스스로 설정할 수 있으므로). 에이전트는 이 스위치를 만들거나 지우지 않는다.
   자기 보호: 스위치 이름을 담은 셸 명령은 엄격 읽기전용이고 스위치 이름이 경로 토큰(/ 포함)에 없을 때만 통과(이름 조회·grep 허용),
@@ -4244,6 +4250,182 @@ def _git_composite(cmd):
     return any((inner := _bashc_inner(s)) is not None and _inner_git_only(inner) for s in segs)
 
 
+_SELF_WD = []   # pdg-ovb1: main 이 채우는 자기 보호 판정용 작업 디렉터리 후보(도구 working_dir·hook cwd)
+
+# pdg-ovb1(odev-30 2026-11-11, TODO-056 D-6 — 사용자 지시 "/oguard 과차단에 막히는 것은 해결하라"):
+#   가드 파일명이 읽기 전용 python 스크립트의 인자로만 들어간 명령(goal A25 판정 꼴
+#   `cd <lib> && python3 -B ../../../tests/regex_fullmatch_scan.py … prod_deploy_guard.py …`)을 자기 보호 확장(_self_ext_ok)에서 받는다.
+#   스크립트 본문을 AST 로 보고 쓰기·실행 수단이 없음이 증명될 때만 참이다(모르는 꼴은 거짓 = 종전 차단).
+#   잔존 한계(정직 고지): 판정 뒤 실행 전 스크립트 교체 경쟁(같은 uid)은 막지 못한다. -I 없이 실행하면 사용자 site-packages 의
+#     usercustomize 는 판정 밖이다(명령이 만들 수 없는 기존 환경). 스크립트 폴더의 모듈 가림 파일은 검사한다.
+_PYRO_MODS = frozenset(("ast", "sys", "re", "json", "os", "os.path", "argparse", "collections", "itertools", "functools",
+                        "string", "textwrap", "typing", "dataclasses", "enum", "math", "hashlib", "difflib", "fnmatch", "glob",
+                        "datetime", "time", "unicodedata", "keyword", "pprint", "statistics", "operator", "copy", "bisect",
+                        "heapq", "base64", "binascii", "struct", "shlex", "csv", "__future__"))
+_PYRO_OS_OK = frozenset(("path", "sep", "linesep", "environ", "getcwd", "listdir", "scandir", "walk", "stat", "lstat",
+                         "getenv", "fspath", "curdir", "pardir", "name", "cpu_count", "getpid", "access", "R_OK", "F_OK"))
+_PYRO_OSPATH_OK = frozenset(("join", "basename", "dirname", "exists", "isfile", "isdir", "islink", "abspath", "realpath",
+                             "normpath", "relpath", "splitext", "split", "getsize", "getmtime", "expanduser", "commonpath",
+                             "sep", "isabs", "lexists"))
+_PYRO_SYS_OK = frozenset(("argv", "stdin", "stdout", "stderr", "exit", "version", "version_info", "platform", "maxsize",
+                          "getdefaultencoding", "getrecursionlimit", "setrecursionlimit", "byteorder"))
+_PYRO_DENY_ATTR = frozenset(("writelines", "write_text", "write_bytes", "remove", "unlink", "rename", "renames", "rmdir",
+                             "removedirs", "makedirs", "mkdir", "chmod", "chown", "lchown", "truncate", "ftruncate", "link",
+                             "symlink", "symlink_to", "hardlink_to", "link_to", "touch", "utime", "system", "popen", "kill",
+                             "killpg", "open", "fdopen", "dup", "dup2", "mkfifo", "mknod", "chdir", "putenv", "unsetenv",
+                             "startfile", "FileType", "copyfile", "copytree", "move", "rmtree", "load_module", "exec_module"))
+_PYRO_DENY_NAME = frozenset(("eval", "exec", "compile", "__import__", "getattr", "setattr", "delattr", "globals", "locals",
+                             "vars", "breakpoint", "help", "__builtins__", "__loader__", "__spec__", "input"))
+_PYRO_MODES = frozenset(("r", "rb", "rt", "br", "tr"))
+
+
+def _pyro_src_ok(src):
+    """python 소스가 쓰기·실행 수단 없이 읽기만 하는가(AST 허용 목록 — 모르는 꼴은 거짓). 거짓이면 None, 참이면 최상위 import 이름 집합."""
+    import ast
+    try:
+        tree = ast.parse(src)
+    except Exception:
+        return None
+    tops = set()
+    call_funcs = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            call_funcs.add(id(node.func))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name not in _PYRO_MODS:
+                    return None
+                if a.asname and a.name.split(".")[0] in ("os", "sys"):
+                    return None
+                tops.add(a.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level or not node.module or node.module not in _PYRO_MODS:
+                return None
+            for a in node.names:
+                if a.name == "*":
+                    return None
+                if node.module == "os" and a.name not in _PYRO_OS_OK:
+                    return None
+                if node.module == "os.path" and a.name not in _PYRO_OSPATH_OK:
+                    return None
+                if node.module == "sys" and a.name not in _PYRO_SYS_OK:
+                    return None
+            tops.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Attribute):
+            at = node.attr
+            if at.startswith("__") or at in _PYRO_DENY_ATTR:
+                return None
+            if at == "write":   # sys.stdout.write / sys.stderr.write 만
+                v = node.value
+                if not (isinstance(v, ast.Attribute) and v.attr in ("stdout", "stderr")
+                        and isinstance(v.value, ast.Name) and v.value.id == "sys"):
+                    return None
+            v = node.value
+            if isinstance(v, ast.Name) and v.id == "os" and at not in _PYRO_OS_OK:
+                return None
+            if isinstance(v, ast.Name) and v.id == "sys" and at not in _PYRO_SYS_OK:
+                return None
+            if (isinstance(v, ast.Attribute) and v.attr == "path" and isinstance(v.value, ast.Name)
+                    and v.value.id == "os" and at not in _PYRO_OSPATH_OK):
+                return None
+        elif isinstance(node, ast.Name):
+            if node.id in _PYRO_DENY_NAME:
+                return None
+            if node.id == "open" and id(node) not in call_funcs:
+                return None   # open 별칭(o = open) 거부
+        if isinstance(node, ast.Call):
+            f = node.func
+            kws = node.keywords
+            if isinstance(f, ast.Name) and f.id == "open" and (any(k.arg is None for k in kws) or any(isinstance(a, ast.Starred) for a in node.args)):
+                return None
+            if isinstance(f, ast.Name) and f.id == "print" and any(k.arg is None for k in kws):
+                return None
+            if isinstance(f, ast.Name) and f.id == "open":
+                if len(node.args) > 2:
+                    return None
+                modes = []
+                if len(node.args) == 2:
+                    modes.append(node.args[1])
+                for k in kws:
+                    if k.arg == "mode":
+                        modes.append(k.value)
+                    elif k.arg not in ("encoding", "errors", "newline", "buffering", "file"):
+                        return None
+                for m in modes:
+                    if not (isinstance(m, ast.Constant) and isinstance(m.value, str) and m.value in _PYRO_MODES):
+                        return None
+            if isinstance(f, ast.Name) and f.id == "print":
+                for k in kws:
+                    if k.arg == "file":
+                        v = k.value
+                        if not (isinstance(v, ast.Attribute) and v.attr in ("stdout", "stderr")
+                                and isinstance(v.value, ast.Name) and v.value.id == "sys"):
+                            return None
+    return tops
+
+
+def _pyro_cd(cands, t):
+    """cd·pushd 구간이면 후보 디렉터리 목록을 갱신해 돌려준다(모르는 대상은 None 을 넣는다). cd 가 아니면 cands 그대로."""
+    if not t or t[0] not in ("cd", "pushd"):
+        return cands
+    if len(t) != 2 or any(c in t[1] for c in "$`*?[]~") or t[1].startswith("-"):
+        return cands + [None]
+    out = list(cands)
+    for c in cands:
+        if os.path.isabs(t[1]):
+            out.append(os.path.normpath(t[1]))
+        elif c is not None:
+            out.append(os.path.normpath(os.path.join(c, t[1])))
+        else:
+            out.append(None)
+    return out
+
+
+def _pyro_exec(t, cands):
+    """`python3 [-B -I -S -E -s -u -O -q]… <스크립트.py> 인자…` 이고 스크립트가 읽기 전용임이 증명되면 참."""
+    try:
+        if not t or os.path.basename(t[0]) not in ("python3", "python") or (os.sep in t[0] and os.path.dirname(t[0]) not in SAFE_BIN_DIRS):
+            return False
+        i, iso = 1, False
+        while i < len(t) and t[i].startswith("-"):
+            if not re.fullmatch(r"-[BISEsuOq]+", t[i]):
+                return False
+            iso = iso or "I" in t[i]
+            i += 1
+        if i >= len(t):
+            return False
+        sp = t[i]
+        if not sp.endswith(".py") or any(c in sp for c in "$`*?[]~") or _self_path(sp):
+            return False
+        if os.path.isabs(sp):
+            paths = [sp]
+        else:
+            if not cands or any(c is None for c in cands):
+                return False
+            paths = [os.path.join(c, sp) for c in cands]
+        seen = 0
+        for p in paths:
+            if not os.path.exists(p):
+                continue
+            rp = os.path.realpath(p)
+            if _self_path(rp) or not os.path.isfile(rp) or os.path.getsize(rp) > 1048576:
+                return False
+            with open(rp, encoding="utf-8") as fh:
+                tops = _pyro_src_ok(fh.read())
+            if tops is None:
+                return False
+            if not iso:
+                d = os.path.dirname(rp)
+                for m in tops | {"sitecustomize", "usercustomize"}:
+                    if os.path.exists(os.path.join(d, m + ".py")) or os.path.isdir(os.path.join(d, m)):
+                        return False
+            seen += 1
+        return seen >= 1
+    except Exception:
+        return False
+
+
 def _self_heredoc_mask(cmd):
     """비보호 파일에 쓰는 cat의 인용 heredoc 본문만 보수적으로 가린다."""
     lines = cmd.splitlines(True)
@@ -4331,10 +4513,12 @@ def _self_sed_read(tokens):
     return all(not arg.startswith("-") for arg in tokens[i:])
 
 
-def _self_ext_ok(cmd, depth=0):
+def _self_ext_ok(cmd, depth=0, cands=None):
     """자기 보호 확장: 가드 비쓰기임이 증명된 구간만 통과시킨다."""
     if depth > 2:
         return False
+    if cands is None:
+        cands = list(_SELF_WD)   # pdg-ovb1: 상대 스크립트 경로 판정용 작업 디렉터리 후보
     try:
         masked = _self_heredoc_mask(cmd)
         if masked is None:
@@ -4370,7 +4554,7 @@ def _self_ext_ok(cmd, depth=0):
                     return False
             inner = _bashc_inner(e)
             if inner is not None:
-                if not _self_ext_ok(inner, depth + 1):
+                if not _self_ext_ok(inner, depth + 1, list(cands)):
                     return False
                 any_git = True
                 continue
@@ -4380,6 +4564,14 @@ def _self_ext_ok(cmd, depth=0):
             redirected = _self_redirect_strip(e, vals)
             if redirected is None:
                 return False
+            try:   # pdg-ovb1: cd 추적 + 읽기 전용 python 스크립트 실행(가드 파일명은 인자로만)
+                _pt = shlex.split(redirected)
+            except ValueError:
+                _pt = None
+            if _pt and _pt[0] in ("cd", "pushd"):
+                cands = _pyro_cd(cands, _pt)
+            if _pt and _pyro_exec(_pt, cands):
+                continue
             if _git_head(redirected):
                 try:
                     gt = shlex.split(redirected)
@@ -4451,6 +4643,7 @@ def main():
     cmd_n = _win2wsl(cmd)
     paths_n = [_win2wsl(p) for p in paths]
 
+    _SELF_WD[:] = [x for x in (list(wd) + [inp.get("cwd")]) if isinstance(x, str) and x]   # pdg-ovb1
     # 1) 자기 보호 — 스위치·가드 파일 조작 (스위치 유효 여부와 무관하게 셸 조작은 항상 차단)
     if tool in BASH_TOOLS:
         if SWITCH_NAME.lower() in cmd.lower():

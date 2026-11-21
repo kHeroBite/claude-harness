@@ -11,14 +11,12 @@
                       (tmux 조회 실패·소켓 식별 실패·pane 미발견 = fail-closed)
                    3) 팀원 경과시간 ≥ --orphan-grace-min 분
                  리더 사망 확정 외의 조건(done·장기 실행)으로는 kill 하지 않는다. 타 세션 session-env 는 읽지 않는다.
-  --report-long  자기 세션 팀원 중 경과 ≥ --long-min 분 또는 RSS ≥ --rss-mb MB 를 출력한다(kill 안 함).
-                 같은 팀원 반복 보고는 --suppress-min 분 억제. 새 보고가 있으면 rc=10.
 
 --apply 가 없으면 dry-run 이다(프로세스에 신호를 보내지 않는다). 관측 기록(logs/teammate_reaper_*.json)·로그만 쓴다.
 kill 직전 /proc/<pid>/stat starttime 과 cmdline 을 다시 대조해 PID 재사용을 막는다. SIGTERM → 5초 → 생존분 SIGKILL.
 쓰기 경로: 자기 session-env/<uuid>/logs/ 와 ~/.claude/logs/ 뿐.
 
-rc: 0 정상 / 1 오류·fail-closed / 2 인자 오류 / 10 report-long 새 보고 있음
+rc: 0 정상 / 1 오류·fail-closed / 2 인자 오류
 """
 
 import argparse
@@ -105,19 +103,6 @@ def proc_environ(pid):
             k, v = kv.split(b"=", 1)
             env[k.decode("utf-8", "replace")] = v.decode("utf-8", "replace")
     return env
-
-
-def proc_rss_mb(pid):
-    b = read_bytes("/proc/%d/status" % pid)
-    if not b:
-        return 0
-    for ln in b.decode("utf-8", "replace").splitlines():
-        if ln.startswith("VmRSS:"):
-            try:
-                return int(ln.split()[1]) // 1024
-            except (ValueError, IndexError):
-                return 0
-    return 0
 
 
 def uptime_sec():
@@ -231,7 +216,6 @@ def scan_procs():
             "name": arg_value(args, "--agent-name") or aid.split("@", 1)[0],
             "parent": arg_value(args, "--parent-session-id"),
             "etimes": etimes(st),
-            "rss_mb": proc_rss_mb(pid),
         })
     return procs, mates
 
@@ -507,39 +491,6 @@ def run_orphans(args, procs, mates, out):
     return 0
 
 
-# ─────────────────────────── 모드: report-long ───────────────────────────
-def run_report_long(args, mates, out):
-    sdir = session_dir(args)
-    sup_path = os.path.join(sdir, "logs", "teammate_reaper_long.json")
-    sup = load_json(sup_path, {})
-    if not isinstance(sup, dict):
-        sup = {}
-    now = time.time()
-    items, fresh = [], 0
-    new_sup = {}
-    for m in mates:
-        if not is_self_mate(m, args.uuid):
-            continue
-        long_t = m["etimes"] is not None and m["etimes"] >= args.long_min * 60
-        big = m["rss_mb"] >= args.rss_mb
-        if not (long_t or big):
-            continue
-        key = "%s|%d|%s" % (m["name"], m["pid"], m["start"])
-        last = sup.get(key, 0) if isinstance(sup.get(key), (int, float)) else 0
-        suppressed = now - last < args.suppress_min * 60
-        new_sup[key] = last if suppressed else now
-        if not suppressed:
-            fresh += 1
-        items.append({"pid": m["pid"], "name": m["name"], "min": (m["etimes"] or 0) // 60,
-                      "rss_mb": m["rss_mb"], "suppressed": suppressed})
-    try:
-        save_json(sup_path, new_sup)
-    except OSError as e:
-        out["errors"].append("억제 기록 실패: %s" % e)
-    out["report_long"] = {"items": items, "fresh": fresh}
-    return fresh
-
-
 # ─────────────────────────── 출력 ───────────────────────────
 def summary_lines(out):
     lines = []
@@ -560,15 +511,6 @@ def summary_lines(out):
                 mode, len(orp["items"]), orp["targets"], unk,
                 ", ".join("%s@%s(%s)" % (i["name"], i["parent"], i.get("result", i["action"]))
                           for i in orp["items"] if i["action"] != "none") or "종료 없음"))
-    rl = out.get("report_long")
-    if rl is not None:
-        if rl["items"]:
-            lines.append("[report-long] 교대 권고 %d명(새 보고 %d): %s" % (
-                len(rl["items"]), rl["fresh"],
-                ", ".join("%s %d분 %dMB%s" % (i["name"], i["min"], i["rss_mb"],
-                                              " (억제)" if i["suppressed"] else "") for i in rl["items"])))
-        else:
-            lines.append("[report-long] 장기·고RSS 팀원 없음")
     for e in out["errors"][:2]:
         lines.append("[오류] %s" % e)
     return lines[:5]
@@ -578,15 +520,11 @@ def build_parser():
     p = argparse.ArgumentParser(description="팀원 프로세스 정리기(dry-run 기본)")
     p.add_argument("--self-done", action="store_true")
     p.add_argument("--orphans", action="store_true")
-    p.add_argument("--report-long", action="store_true")
     p.add_argument("--apply", action="store_true")
     p.add_argument("--uuid", default="")
     p.add_argument("--session-dir", default="")
     p.add_argument("--done-min", type=int, default=10)
     p.add_argument("--orphan-grace-min", type=int, default=15)
-    p.add_argument("--long-min", type=int, default=90)
-    p.add_argument("--rss-mb", type=int, default=1200)
-    p.add_argument("--suppress-min", type=int, default=30)
     p.add_argument("--registry-dir", action="append", default=[])
     p.add_argument("--profile-glob", default="/tmp/cc-*")
     p.add_argument("--log-file", default="")
@@ -598,10 +536,10 @@ def build_parser():
 def main(argv=None):
     p = build_parser()
     args = p.parse_args(argv)
-    if not (args.self_done or args.orphans or args.report_long):
-        p.error("--self-done / --orphans / --report-long 중 하나 이상 필요")
-    if (args.self_done or args.report_long) and not UUID_RE.fullmatch(args.uuid):
-        p.error("--self-done/--report-long 은 올바른 --uuid 가 필요")
+    if not (args.self_done or args.orphans):
+        p.error("--self-done / --orphans 중 하나 이상 필요")
+    if args.self_done and not UUID_RE.fullmatch(args.uuid):
+        p.error("--self-done 은 올바른 --uuid 가 필요")
     only = set()
     if args.only_pids:
         try:
@@ -616,16 +554,11 @@ def main(argv=None):
         run_self_done(args, procs, mates, out)
     if args.orphans:
         rc = max(rc, run_orphans(args, procs, mates, out))
-    fresh = 0
-    if args.report_long:
-        fresh = run_report_long(args, mates, out)
     if args.json:
         print(json.dumps(out, ensure_ascii=False))
     else:
         print("\n".join(summary_lines(out)))
-    if rc:
-        return rc
-    return 10 if fresh else 0
+    return rc
 
 
 if __name__ == "__main__":

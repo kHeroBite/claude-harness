@@ -195,6 +195,20 @@ Wave_기반_spawn_패턴:
     Wave3: ViewModel + XAML + App.xaml (3개 에이전트 통합)
 ```
 
+## design_contract 작성 절차 (design 단계)
+
+```yaml
+시점: 계획 확정 직후, PLAN→DEV 전이 전 (phase_step=design)
+산출물: $HOME/.claude/session-env/${UUID}/design/design_contract.json
+스키마: .claude/config/design_contract.schema.json (design-contract/1)
+작성:
+  - interfaces[]: 구현 전에 인터페이스·소유자·consumers 를 확정한다 (odev_impact 를 design 에서 먼저 실행해 consumers 를 채운다)
+  - ownership[]: path_glob·owner·write_window·via 를 적는다. 한 경로의 소유자는 1명이며 collab_board.py assign-lint rc=0 으로 확인한다
+  - tests[].ac_ids: 각 시험이 덮는 AC 를 적는다. 덮이지 않은 AC 가 있으면 경고 대상이다
+  - test_axes.ui: UI 시험이 불필요하면 {"required": false, "reason": "…"} 를 사이클에 1회 선언한다
+게이트: o4·o5 는 스키마·ownership 겹침 0·AC 덮음을 차단 판정하고, o3 는 경고만 한다
+```
+
 ## 정본 참조
 
 설계 산출물은 계획서에만 두지 않고 프로젝트 정본(plan root)에 반영한다. 영역·카탈로그(`references/CATALOG.md`)·규격은 `Skill('ocanon')` 이 정본이다.

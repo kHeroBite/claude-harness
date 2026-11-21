@@ -24,10 +24,13 @@
 # [conv_179193178780 — 사용자 지시 "oto 에서 잔업 이월 허용, 사이클 종료마다 잔업 체크 후 있으면 무조건 진행"]
 #   사이클182 의 "인계 불인정"을 다시 바꿨다. 잔여(FAIL·판정불가)가 있어도 아래 중 하나가 있으면 IDLE 전이를 통과시킨다.
 #     ① next_action.json handoff_kind=carryover — carry_ids ⊇ 잔여 id, chain_root 비어있지 않음,
-#        체인 사이클 수(logs/consumed_carryover_*.json 중 chain_root 일치 파일 수) < OTO_CYCLE_MAX(기본 5),
+#        체인 사이클 수(logs/consumed_carryover_*.json 중 chain_root 일치 파일 수)와 무관(2026-11-12 무상한 체인 — 상한 종료 폐지),
+#        직전 소비 carry_ids 가 지금 잔여에 그대로 남았으면(진전 없음) strategy_change(id 마다 이전과 다른 new_approach) 필수,
 #        oroof_active.current_iteration ≥ 1 (oroof_active·구 oralph_active 모두 부재 → 차단)
 #     ② oto_incomplete.json reason=early_term(reroute_count ≥ 20)
-#     ③ oto_incomplete.json reason=cycle_cap(체인 소비 ≥ 상한) 또는 no_progress(최근 소비 2건 carry_ids == 현재 잔여)
+#     ③ oto_incomplete.json reason=blocked_after_retries(id 마다 서로 다른 수단 2회 이상 + blocked enum + blocked_items 근거)
+#     ④ oto_incomplete.json reason=runaway(체인 소비 ≥ OTO_CYCLE_HARD_MAX 기본 30, 폭주 강제중단)
+#     구 reason cycle_cap·no_progress 는 2026-11-12 폐지했다(차단).
 #   reason=max_iterations 는 더 이상 종료 사유가 아니다(이월하라). 잔여 > 0 + 기록 없음은 계속 차단(사이클38 재발방지 유지).
 #   F-OTO-9: next_action 은 blocked_only 또는 carryover(잔여 > 0 일 때만) 허용. 잔여 0 + carryover 는 차단.
 #   F-OTO-10: plans/phase_batches.json 의 total_batches 가 current_phase_batch 보다 크면(잔여 batch) IDLE 차단.
@@ -365,15 +368,17 @@ fi
 
 # [사이클168 D9] 판정불가(UNDET)도 FAIL 과 똑같이 "미충족"으로 센다. 단 출력·로그·안내에서 FAIL 과 구분 표기한다.
 # [conv_179193178780] 잔업 이월 허용 — 잔여가 있어도 유효한 이어받기 기록(next_action.json handoff_kind=carryover)이 있으면 통과한다.
-#   통과 경로는 셋뿐이다. ① carryover(carry_ids ⊇ 잔여 · 체인 사이클 수 < OTO_CYCLE_MAX · 검증 루프 current_iteration ≥ 1)
-#   ② oto_incomplete reason=early_term ③ reason=cycle_cap / no_progress.  max_iterations 는 더 이상 종료 사유가 아니다(이월하라).
+#   통과 경로는 넷뿐이다. ① carryover(carry_ids ⊇ 잔여 · 진전 없으면 strategy_change · 검증 루프 current_iteration ≥ 1, 이월 횟수 상한 없음)
+#   ② oto_incomplete reason=early_term ③ reason=blocked_after_retries ④ reason=runaway(OTO_CYCLE_HARD_MAX).
+#   max_iterations·cycle_cap·no_progress 는 종료 사유가 아니다(이월하라). 2026-11-12 무상한 체인.
 #   사이클 수는 메인 자기신고가 아니라 logs/consumed_carryover_*.json 소비 흔적 파일 수로 센다(L-467).
-_OTO_CYCLE_MAX="${OTO_CYCLE_MAX:-5}"
+_OTO_CYCLE_HARD_MAX="${OTO_CYCLE_HARD_MAX:-30}"
+[[ "$_OTO_CYCLE_HARD_MAX" =~ ^[1-9][0-9]*$ ]] || _OTO_CYCLE_HARD_MAX=30
 _ALL_IDS="${_FAIL_IDS}${_FAIL_IDS:+${_UNDET_IDS:+, }}${_UNDET_IDS}"
 NEXT_ACTION="${SESSION_DIR}/next_action.json"
 if [[ "$_FAIL" -gt 0 || "$_UNDET" -gt 0 ]]; then
   INCOMPLETE="${SESSION_DIR}/oto_incomplete.json"
-  _INC_WHY=$(IDS="$_ALL_IDS" ORA="$ROOF_FLAG" RRC="${SESSION_DIR}/reroute_count" SDIR="$SESSION_DIR" CAP="$_OTO_CYCLE_MAX" \
+  _INC_WHY=$(IDS="$_ALL_IDS" ORA="$ROOF_FLAG" RRC="${SESSION_DIR}/reroute_count" SDIR="$SESSION_DIR" HARD="$_OTO_CYCLE_HARD_MAX" ENUM="$_ENUM" \
     NA="$NEXT_ACTION" INC="$INCOMPLETE" timeout 5 python3 -c '
 import json,os,sys,glob
 def out(m):
@@ -385,7 +390,10 @@ def jl(p):
         return None
 try:
     need=[x.strip() for x in os.environ.get("IDS","").split(",") if x.strip()]
-    sd=os.environ["SDIR"]; cap=int(os.environ.get("CAP","5") or 5)
+    sd=os.environ["SDIR"]; hard=int(os.environ.get("HARD","30") or 30)
+    # blocked_after_retries 근거 enum — 전파 전용 값(선행_blocked_항목_의존)은 직접 사유가 될 수 없다
+    try: enum=[x for x in json.loads(os.environ.get("ENUM","[]")) if x!="선행_blocked_항목_의존"]
+    except Exception: enum=[]
     na=jl(os.environ["NA"]) if os.path.isfile(os.environ["NA"]) else None
     inc=jl(os.environ["INC"]) if os.path.isfile(os.environ["INC"]) else None
     # 체인 판정: 검사 대상 기록의 chain_root, 없으면 oto_chain_root 파일
@@ -403,6 +411,46 @@ try:
             cons.append(d)
     n=len(cons)
     why=[]
+    def hist(i):
+        # 같은 체인 소비 기록에 적힌 id i 의 new_approach 목록(공백 제거, 빈 값 제외)
+        h=[]
+        for c in cons:
+            for s in (c.get("strategy_change") or []):
+                if isinstance(s,dict) and s.get("id")==i and isinstance(s.get("new_approach"),str) and s["new_approach"].strip():
+                    h.append(s["new_approach"].strip())
+        return h
+    prev=None
+    if cons and isinstance(cons[-1].get("carry_ids"),list):
+        prev=set(x for x in cons[-1]["carry_ids"] if isinstance(x,str) and x) or None
+    def sc_why(rec,ids):
+        # 진전 없음일 때 strategy_change 검증 — 빈 문자열이면 통과
+        sc=rec.get("strategy_change")
+        if not isinstance(sc,list) or not sc:
+            return "carryover 에 strategy_change 배열이 없다(잔여 id 마다 {id, new_approach})"
+        m={}
+        for s in sc:
+            if isinstance(s,dict) and isinstance(s.get("id"),str) and isinstance(s.get("new_approach"),str) and s["new_approach"].strip():
+                m[s["id"]]=s["new_approach"].strip()
+        lack=[i for i in ids if i not in m]
+        if lack: return "strategy_change 에 id %s 의 new_approach 가 없거나 비었다" % ",".join(lack)
+        same=[i for i in ids if m[i] in hist(i)]
+        if same: return "strategy_change 의 id %s new_approach 가 같은 체인 이전 기록과 글자가 같다(수단을 실제로 바꿔라)" % ",".join(same)
+        return ""
+    def ba_why(rec,ids):
+        # blocked_after_retries 검증 — 빈 문자열이면 통과
+        items=rec.get("blocked_items")
+        if not isinstance(items,list) or not items:
+            return "blocked_items 배열이 없다(id 마다 blocked_reason·blocked_evidence·user_action)"
+        m={x.get("id"):x for x in items if isinstance(x,dict)}
+        for i in ids:
+            x=m.get(i)
+            if not x: return "blocked_items 에 id %s 가 없다" % i
+            if x.get("blocked_reason") not in enum: return "id %s 의 blocked_reason=%s 가 blocked enum 밖이다" % (i,x.get("blocked_reason"))
+            for k in ("blocked_evidence","user_action"):
+                if not isinstance(x.get(k),str) or not x[k].strip(): return "id %s 의 %s 가 비었다" % (i,k)
+            h=set(hist(i))
+            if len(h)<2: return "id %s 는 서로 다른 strategy_change 를 %d개만 거쳤다(2개 이상 필요) — 수단을 바꿔 계속 이월하라" % (i,len(h))
+        return ""
     # ① carryover
     if isinstance(na,dict) and na.get("handoff_kind")=="carryover":
         ids=na.get("carry_ids")
@@ -414,8 +462,8 @@ try:
             miss=[x for x in need if x not in ids]
             if miss:
                 why.append("carryover 의 carry_ids 가 지금 FAIL·판정불가 id %s 를 빠뜨렸다" % ",".join(miss))
-            elif n>=cap:
-                why.append("cycle_cap 도달(체인 소비 %d건 >= 상한 %d) — 이월 불가. next_action.json(carryover) 삭제 → oto_incomplete.json(reason=cycle_cap) 작성 → IDLE 순서로 보고하라" % (n,cap))
+            elif prev and set(need)>=prev and sc_why(na,need):
+                why.append("진전 없음(직전 소비 carry_ids %s 가 지금 잔여에 그대로 남음) — 이월은 허용하지만 strategy_change 로 수단을 바꿔야 한다: %s" % (",".join(sorted(prev)),sc_why(na,need)))
             else:
                 o=jl(os.environ["ORA"])
                 if o is None: o=jl(os.environ["ORA"]+".json")
@@ -457,21 +505,19 @@ try:
                     if rc is None: why.append("reason=early_term 인데 reroute_count 를 읽을 수 없다")
                     elif rc<20: why.append("EARLY_TERM 미도달(reroute_count=%d < 20) — 역라우팅을 계속해야 한다" % rc)
                     else: out("OK:early_term")
-                elif r=="cycle_cap":
-                    if n>=cap: out("OK:cycle_cap")
-                    why.append("cycle_cap 미도달(체인 소비 %d건 < 상한 %d) — 이월(carryover)하라" % (n,cap))
-                elif r=="no_progress":
-                    if n>=2:
-                        cur=set(need)
-                        last=[set(c.get("carry_ids") or []) for c in cons[-2:]]
-                        if all(s==cur for s in last): out("OK:no_progress")
-                        why.append("진전 없음 미성립 — 최근 소비 2건의 carry_ids 집합이 지금 잔여 집합과 같지 않다(이월 계속)")
-                    else:
-                        why.append("no_progress 는 같은 체인 소비 2건 이상이 필요하다(현재 %d건)" % n)
+                elif r=="blocked_after_retries":
+                    bw=ba_why(d,need)
+                    if not bw: out("OK:blocked_after_retries")
+                    why.append("blocked_after_retries 불인정 — "+bw)
+                elif r=="runaway":
+                    if n>=hard: out("OK:runaway")
+                    why.append("runaway 미도달(체인 소비 %d건 < OTO_CYCLE_HARD_MAX %d) — 이월(carryover)을 계속하라" % (n,hard))
+                elif r in ("cycle_cap","no_progress"):
+                    why.append("reason=%s 는 폐지됐다(무상한 체인 — 잔여 0 까지 반복) — carryover 로 이월하고 진전이 없으면 strategy_change 로 수단을 바꿔라" % r)
                 elif r=="max_iterations":
                     why.append("reason=max_iterations 는 더 이상 종료 사유가 아니다 — 잔여는 carryover 로 이월하라")
                 else:
-                    why.append("reason=%s — early_term / cycle_cap / no_progress 만 허용" % r)
+                    why.append("reason=%s — early_term / blocked_after_retries / runaway 만 허용" % r)
     if not why:
         why.append("유효한 이어받기 기록(next_action.json carryover) 도 oto_incomplete.json 도 없다")
     out(" / ".join(why))
@@ -495,9 +541,11 @@ except Exception as e:
   (1) 지금 이번 사이클 안에서 완주하십시오(FINISH→DEV 재진입). 판정불가는 코드가 아니라 판정 스크립트/lib 를 복원합니다.
   (2) 이번 사이클에서 못 끝낸 잔여는 다음 사이클로 이월하십시오. ${NEXT_ACTION} 에
       {slash_command:\"/oto\", task_description, reason, handoff_kind:\"carryover\", chain_root, carry_ids:[위 FAIL·판정불가 id 전부]} 를 쓰십시오.
-      (검증 루프를 1회 이상 돈 뒤여야 하며, 체인 사이클 상한 ${_OTO_CYCLE_MAX}회까지입니다.)
-  (3) 상한 EARLY_TERM(reroute_count ≥ 20) / cycle_cap / no_progress(진전 없음)에 실제로 닿았을 때만
-      ${INCOMPLETE} 에 {fail_ids(위 id 전부), reason: early_term|cycle_cap|no_progress, iteration, max_iterations, detail} 을 쓰고 '미완료'를 정직하게 보고하십시오.
+      (검증 루프를 1회 이상 돈 뒤여야 합니다. 이월 횟수 상한은 없습니다. 직전 소비 carry_ids 가 그대로 남았으면
+       strategy_change:[{id, new_approach}] 로 잔여 id 마다 이전과 다른 수단을 적으십시오.)
+  (3) EARLY_TERM(reroute_count ≥ 20) / blocked_after_retries(id 마다 서로 다른 수단 2개 이상 + blocked enum 근거) /
+      runaway(체인 소비 ≥ OTO_CYCLE_HARD_MAX ${_OTO_CYCLE_HARD_MAX}) 일 때만
+      ${INCOMPLETE} 에 {fail_ids(위 id 전부), reason: early_term|blocked_after_retries|runaway, iteration, max_iterations, detail[, blocked_items]} 을 쓰고 '미완료' 또는 '강제중단'을 정직하게 보고하십시오.
       완주 불가 사유가 외부 사실이면 goal 생성 시 status:\"blocked\" + 근거로 등록했어야 합니다. max_iterations 도달은 종료 사유가 아닙니다(이월하라).
 조용한 종료는 없습니다." "F-OTO-2 미충족 fail=${_FAIL}(${_FAIL_IDS:-none}) undet=${_UNDET}(${_UNDET_IDS:-none}) incomplete=${_INC_WHY}"
   fi
@@ -547,7 +595,7 @@ fi
 _PB="${SESSION_DIR}/plans/phase_batches.json"
 if [[ -f "$_PB" ]]; then
   _PB_TOTAL=$(jq -r '.total_batches // 0' "$_PB" 2>/dev/null) || _PB_TOTAL=0
-  _PB_CUR=$(tr -d '[:space:]' < "${SESSION_DIR}/current_phase_batch" 2>/dev/null) || _PB_CUR=""
+  _PB_CUR=$(tr -d '[:space:]' 2>/dev/null < "${SESSION_DIR}/current_phase_batch") || _PB_CUR=""
   [[ "$_PB_TOTAL" =~ ^[0-9]+$ ]] || _PB_TOTAL=0
   [[ "$_PB_CUR" =~ ^[0-9]+$ ]] || _PB_CUR=1
   if [[ "$_PB_CUR" -lt "$_PB_TOTAL" ]]; then

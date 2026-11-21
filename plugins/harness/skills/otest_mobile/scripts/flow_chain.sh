@@ -4,7 +4,7 @@
 # 이 파일은 복사해서 쓰는 템플릿이다. 아래 "흐름" 블록만 바꾸고 헬퍼(T·dmp·xy·tapx·waitlog·fail)는 그대로 둔다.
 export LC_ALL=C.UTF-8
 HERE=$(cd "$(dirname "$0")" && pwd); M="bash $HERE/madb.sh"; TAPX="bash $HERE/tapx.sh"
-TAG=${1:-${ACCT_TAG:-x}}; OUT=${OUT:-./otest_mobile_out}; D=${STEP_OUT:-$OUT/$TAG}; mkdir -p "$D"
+TAG=${1:-${ACCT_TAG:-x}}; OUT=${OUT:-${OTEST_MOBILE_OUT:-${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out}}; D=${STEP_OUT:-$OUT/$TAG}; mkdir -p "$D"
 T() { echo "$(date '+%F %T') [flow $TAG] $*" | tee -a "$D/timeline.txt"; }
 dmp() { $M dump > "$D/_chk.txt"; }
 xy() { grep -aE "$1" "$D/_chk.txt" | head -1 | sed -E 's/^\S+ +\(([0-9]+),([0-9]+)\).*/\1 \2/'; }

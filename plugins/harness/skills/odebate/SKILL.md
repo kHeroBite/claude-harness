@@ -15,7 +15,7 @@ invocation:
 
 ```yaml
 사용자_직접_호출 (/odebate 슬래시 명령):
-  판단_기준: system-reminder에 `💬 [IDLE 직접처리]` 또는 `⚡ [슬래시 명령] oi 바이패스 — /odebate` 컨텍스트
+  판단_기준: system-reminder에 `💬 [IDLE 직접처리]` 또는 `⚡ [슬래시 명령] 라우팅 바이패스 — /odebate` 컨텍스트
   동작: 팀에이전트 spawn (아래 절차)
 
 내부_호출 (다른 스킬에서 Skill('odebate') 호출):

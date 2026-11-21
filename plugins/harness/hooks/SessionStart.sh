@@ -30,6 +30,9 @@ CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null || echo "")
 
 # 머신 간 peer 통지 주기 pull 트리거 (비차단·백그라운드, 실패해도 무시)
 bash "$(dirname "${BASH_SOURCE[0]}")/lib/peer_autopull.sh" "${CWD:--}" >/dev/null 2>&1 </dev/null || true
+bash "$(dirname "${BASH_SOURCE[0]}")/lib/cargo_cleanup_kick.sh" >/dev/null 2>&1 </dev/null || true
+bash "$(dirname "${BASH_SOURCE[0]}")/lib/aged_report_kick.sh" >/dev/null 2>&1 </dev/null || true
+CW_SRC="$(echo "$INPUT" | jq -r '.source // empty' 2>/dev/null)" bash "$(dirname "${BASH_SOURCE[0]}")/lib/crashwatch_notice.sh" 2>/dev/null </dev/null || true
 
 # git 루트 우선
 GIT_ROOT=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null || echo "")
@@ -48,6 +51,63 @@ declare -F _mirror_delete >/dev/null 2>&1 || _mirror_delete() { :; }
 
 # 현재 세션 UUID 추출 (INPUT JSON에서, 없으면 빈 문자열)
 CURRENT_UUID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null || echo "")
+
+# --- [OIA-HYBRID-CTX-RESET] 세션 시작(startup·resume·clear·compact 전부) 시 전문 적재 표식 리셋 (2026-11-21, ADR-079) ---
+# 배경: 혼합형은 "이 대화에 oia 스킬 본문이 이미 있다"를 oia_full_loaded 로 기억한다. 새 대화·압축 뒤에는 본문이 없으므로 지운다.
+# 동작: 자기 세션 폴더(두 base 를 realpath 로 합쳐 중복 제거, 폴더 링크는 따라간다)에서 oia_full_loaded 를 지우고
+#   oia_ctx_reset 을 touch 한다. 게이트는 oia_full_loaded 가 oia_ctx_reset 보다 엄격히 새것일 때만 경량을 인정한다.
+#   세션 폴더가 아직 없으면 할 일이 없다(표식도 없다). 모든 실패는 무시한다(표식이 남아도 다른 두 곳이 같은 일을 한다).
+_ss_oia_ctx_reset() {
+  [[ "${CURRENT_UUID:-}" =~ ^[0-9A-Za-z-]+$ ]] || return 0
+  local _d _r _seen="|"
+  for _d in "${CLAUDE_CONFIG_DIR:-}/session-env/${CURRENT_UUID}" "${HOME}/.claude/session-env/${CURRENT_UUID}"; do
+    [[ -d "$_d" ]] || continue
+    _r=$(realpath -e -- "$_d" 2>/dev/null) || continue
+    [[ "$_seen" == *"|${_r}|"* ]] && continue
+    _seen="${_seen}${_r}|"
+    rm -f -- "$_r/oia_full_loaded" 2>/dev/null || true
+    if [[ -L "$_r/oia_ctx_reset" ]]; then rm -f -- "$_r/oia_ctx_reset" 2>/dev/null || true; fi
+    touch -- "$_r/oia_ctx_reset" 2>/dev/null || true
+  done
+  return 0
+}
+_ss_oia_ctx_reset 2>/dev/null || true
+# --- [OIA-HYBRID-CTX-RESET] end ---
+
+# --- [INTAUG3-TURNSTOP-SEED] 세션 시작 시 턴 종료 표식 시드 (2026-11-15) ---
+# 배경: F-INTAUG-3 턴 중 입력 1회 유예는 UPS 가 turn_tool_at -nt turn_stop_at 일 때만 midturn 으로 본다.
+#   turn_stop_at 은 Stop_ointaug_output_guard.sh 가 Stop 때만 쓰므로, 세션 첫 턴(아직 Stop 없음)에는
+#   표식이 없어 턴 중 큐 입력도 fail-safe 차단됐다(실사고: AskUserQuestion 답변 직후 큐 입력 → file_edit 차단).
+# 동작: 세션 시작(startup·resume·clear 등) 시점은 턴이 아니므로 자기 세션 폴더의 turn_stop_at 을 만들거나 갱신한다.
+#   폴더 선택은 Stop 가드와 같다(state 가 있는 base 우선). 둘 다 없으면 UPS 와 같은 기본 base 에 만든다.
+# 제외: source=compact — 자동 compact 는 턴 중일 수 있다(SessionStart_compact.sh 도 건드리지 않는다).
+# 무변경: UPS·게이트 판정, 위조 차단(FORGE_RX). 실패해도 세션 시작을 막지 않는다(fail-open).
+_ss_seed_turn_stop() {
+  [[ "${CURRENT_UUID:-}" =~ ^[0-9A-Za-z-]+$ ]] || return 0
+  local _src _d _sd=""
+  _src=$(echo "$INPUT" | jq -r '.source // empty' 2>/dev/null)
+  [[ "$_src" == "compact" ]] && return 0
+  for _d in "${CLAUDE_CONFIG_DIR:-}/session-env/${CURRENT_UUID}" "${HOME}/.claude/session-env/${CURRENT_UUID}"; do
+    [[ -d "$_d" ]] || continue
+    [[ -z "$_sd" ]] && _sd="$_d"
+    if [[ -f "${_d}/state" ]]; then _sd="$_d"; break; fi
+  done
+  if [[ -z "$_sd" ]]; then
+    _sd="$SESSION_ENV/$CURRENT_UUID"
+    mkdir -p "$_sd" 2>/dev/null || return 0
+  fi
+  : > "$_sd/turn_stop_at" 2>/dev/null || return 0
+  return 0
+}
+_ss_seed_turn_stop 2>/dev/null || true
+# --- [INTAUG3-TURNSTOP-SEED] end ---
+
+# --- [WEEKGATE-SESSION-ON] 새로 시작한 세션은 주간 한도 게이트 항상 on (2026-11-16 사용자 요구, ADR-068) ---
+# startup·resume·clear 때 자기 세션의 세션 off 플래그를 두 base 에서 지운다. compact 는 같은 대화 진행 중이라 유지한다.
+# 상단 trap ERR(exit 0)이 남은 시작 작업을 건너뛰지 않도록 모든 실패를 || 로 흡수한다(fail-open).
+_WG_SRC=$(echo "$INPUT" | jq -r '.source // empty' 2>/dev/null) || _WG_SRC=""
+{ . "$(dirname "${BASH_SOURCE[0]}")/lib/weekly_gate_toggle.sh" && weekgate_reset_on_start "${CURRENT_UUID:-}" "$_WG_SRC"; } 2>/dev/null || true
+# --- [WEEKGATE-SESSION-ON] end ---
 
 # ── [F안 강화판] settings.json drift 감지 (L-2026-05-02) ──
 # 목적: settings.json hooks 정의 변경 후 활성 세션이 옛 캐시를 들고 있는 경우 사전 경고
@@ -371,12 +431,10 @@ fi
               "$SESSION_ENV/$CURRENT_UUID/oroof_active" \
               "$SESSION_ENV/$CURRENT_UUID/auto" \
               "$SESSION_ENV/$CURRENT_UUID/goal.json" 2>/dev/null
-        rm -f "$SESSION_ENV/$CURRENT_UUID/oralph_active.json" "$SESSION_ENV/$CURRENT_UUID/oralph_active" 2>/dev/null  # ROOF-COMPAT(deprecation window 1주기 — 구 oralph_active 삭제 호환)
         # 사이클46 삭제 미러 — 반대편 base 에 잔존하면 statusline/게이트가 옛 값을 읽는다
         for _bs_f in team_name classification rollback_hash entry_tier \
                      status pipeline_uuid route_decision oroof_active.json \
-                     oroof_active oralph_active.json \
-                     oralph_active auto goal.json; do  # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정)
+                     oroof_active auto goal.json; do
           _mirror_delete "$SESSION_ENV/$CURRENT_UUID/$_bs_f"
         done
       fi
@@ -453,6 +511,19 @@ fi
             _HB_MTIME=$(stat -c %Y "$_HB_DIR/heartbeat" 2>/dev/null || echo 0)
             _HB_AGE=$(( _HB_NOW - _HB_MTIME ))
             if [ "$_HB_AGE" -gt "$_HB_THRESHOLD" ]; then
+              # (2.5) ROOF·auto 예외 (TODO-064, 2026-11-13): oroof 루프(status ROOF·oroof_active)나 auto=ON 체인은
+              #       compact·장시간 무입력이 정상이다. 회수하면 state·classification·team_name 이 지워져 체인이 끊긴다
+              #       (2026-11-13 02:08 실사고). 이 세션은 회수하지 않고 기록만 남긴다(보존 쪽 예외).
+              _hb_keep=""
+              [[ -f "$_HB_DIR/status" ]] && grep -qE '(^|\|)ROOF(\||$)' "$_HB_DIR/status" 2>/dev/null && _hb_keep="ROOF"
+              [[ -z "$_hb_keep" && ( -f "$_HB_DIR/oroof_active" || -f "$_HB_DIR/oroof_active.json" ) ]] && _hb_keep="ROOF"
+              [[ -z "$_hb_keep" && -f "$_HB_DIR/auto" ]] \
+                && [[ "$(tr -d '[:space:]' < "$_HB_DIR/auto" 2>/dev/null)" == "ON" ]] && _hb_keep="auto"
+            fi
+            if [ "$_HB_AGE" -gt "$_HB_THRESHOLD" ] && [[ -n "$_hb_keep" ]]; then
+              echo "[SessionStart TODO-064] heartbeat-stale SKIPPED: ${_hb_keep} 세션(ROOF·auto 예외) state=${_HB_STATE} age=${_HB_AGE}s" \
+                >> /tmp/session_hb_stale.log 2>/dev/null
+            elif [ "$_HB_AGE" -gt "$_HB_THRESHOLD" ]; then
               # (3) 1차 방어: agents/ 등록 파일(1시간 이내) 있으면 stale 판정 스킵
               _hb_live_agent=0
               for _af in "$_HB_DIR/agents/"*; do
@@ -672,7 +743,8 @@ _wt_title_warmup
 # ── stdout 출력 (system-reminder) ──
 echo "[신규 세션 초기화]"
 echo "- 프로젝트 경로: ${PROJECT_PATH:-알 수 없음}"
-echo "📌 [ointaug 필수] ⚠️ CLAUDE.md 규칙: Skill('ointaug')를 반드시 첫 번째 행동으로 호출하고 확장 질의를 화면에 출력한 후 답변하라. 미호출 시 위반."
+# 입구 스킬은 oia 단독이다(2026-11-13 구 이름 ointaug 폴백 안내 제거). 문구는 UserPromptSubmit.sh 와 같다.
+echo "📌 [oia 필수] ⚠️ CLAUDE.md 규칙: Skill('oia')를 반드시 첫 번째 행동으로 호출하고 확장 질의를 화면에 출력한 후 답변하라. 미호출 시 위반."
 
 # ── [10D] 재기동 복원 재주입 (2026-10-11, conv_179163042411) ──
 # 목적: 재부팅·WSL 종료 뒤 claude --resume/startup 시, 재기동 전 진행 중이던 파이프라인의 요약을
@@ -698,7 +770,7 @@ _ss_resume_reinject() {
   _out=$(rp_reinject "$SESSION_ENV/$CURRENT_UUID" "$_bt" 2>/dev/null | head -n 29)
   [[ -n "$_out" ]] || return 0
   printf '%s\n' "$_out"
-  echo "🔁 [재기동 복원 가능] Skill('ointaug') 직후 첫 행동으로 Skill('oresume') 를 호출하라. 사용자 확인은 필요 없다."
+  echo "🔁 [재기동 복원 가능] Skill('oia') 직후 첫 행동으로 Skill('oresume') 를 호출하라. 사용자 확인은 필요 없다."
   return 0
 }
 _ss_resume_reinject 2>/dev/null || true

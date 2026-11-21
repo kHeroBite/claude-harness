@@ -12,7 +12,7 @@
 # 규칙(otest_mobile "공유 기기 교대"): acquire 실패면 보유자에게 메시지로 순서를 합의한다. 파일을 지워 빼앗지 않는다.
 #   재설치(install -r)·pm clear·wm 변경 전에는 반드시 자기 lease 가 있어야 한다. 2시간 넘은 lease 는 stale 로 표시만 한다(자동 해제 안 함).
 set -u
-DIR="${LEASE_DIR:-${OUT:-./otest_mobile_out}/../device_lease}"
+DIR="${LEASE_DIR:-${OUT:-${OTEST_MOBILE_OUT:-${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out}}/../device_lease}"
 mkdir -p "$DIR"
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 # 기기 키 = 하드웨어 시리얼 — 무선(IP:포트·mDNS 이름)으로 들어오면 ro.serialno 로 바꿔 USB 와 같은 사용권을 쓴다(dev_id.sh)

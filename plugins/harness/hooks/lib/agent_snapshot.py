@@ -445,6 +445,54 @@ def append_directive(adir, prompt):
     atomic_write(p, "\n".join(lines) + "\n")
 
 
+SPAWN_HDR_RX = re.compile(r"^<!-- agent_state conv_id=(\S*) spawned_at=(\d+) -->$")
+SPAWN_WARN = ("이 파일의 conv_id 가 현재 conv_id(session-env/<UUID>/conv_id)와 다르면 옛 사이클 기록이다. "
+              "files_owned 를 따르지 마라.")
+
+
+def _int0(v):
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def is_new_life(s, tpath, conv_id, spawned_at):
+    """같은 이름의 기존 스냅샷 s 가 다른 생애(재spawn) 기록인지 판정한다.
+
+    1순위 transcript_path: 둘 다 있으면 다를 때만 새 생애다(같으면 conv_id 가 바뀌어도 상주 팀원으로 본다).
+    보조: transcript_path 를 비교할 수 없을 때 conv_id 불일치(둘 다 비어 있지 않음) 또는 spawned_at 불일치(둘 다 있음).
+    """
+    if not s:
+        return False
+    old_tp = str(s.get("transcript_path") or "")
+    if tpath and old_tp:
+        return tpath != old_tp
+    old_conv = str(s.get("conv_id") or "")
+    if old_conv and conv_id and old_conv != conv_id:
+        return True
+    old_sp = _int0(s.get("spawned_at"))
+    return bool(old_sp and spawned_at and old_sp != spawned_at)
+
+
+def spawn_header_conv(sp):
+    """spawn.md 첫 줄 헤더의 conv_id. 헤더가 없거나 읽기 실패면 None."""
+    first = (_read(sp, 512) or "").split("\n", 1)[0].strip()
+    m = SPAWN_HDR_RX.match(first)
+    return m.group(1) if m else None
+
+
+def retire_old_life(adir, name):
+    """옛 생애의 <name>.json·<name>.spawn.md 를 .prev 1세대로 옮긴다(모드 무관, 실패 무시)."""
+    for fn in (name + ".json", name + ".spawn.md"):
+        p = os.path.join(adir, fn)
+        try:
+            if os.path.isfile(p):
+                os.replace(p, p + ".prev")
+        except OSError:
+            pass
+
+
 def snapshot_teammate(ident, inp, sdir, adir, mode, now):
     name = ident["name"]
     path = os.path.join(adir, name + ".json")
@@ -457,6 +505,11 @@ def snapshot_teammate(ident, inp, sdir, adir, mode, now):
         s = load_prev(path)
         conv_id = (_read(os.path.join(sdir, "conv_id"), 128) or "").strip()
         meta = read_kv(os.path.join(sdir, "agents", name))
+        new_life = is_new_life(s, tpath, conv_id, _int0(meta.get("spawned_at")))
+        if new_life:
+            # 같은 이름 재spawn — 옛 files_owned·todos·last_* 를 승계하지 않고 옛 기록은 .prev 로 물린다
+            retire_old_life(adir, name)
+            s = {}
         s.update({
             "schema": 1, "name": name, "team": ident["team"] or s.get("team", ""), "kind": "teammate",
             "pipeline_uuid": ident["uuid"], "conv_id": conv_id, "stage": stage_of(sdir),
@@ -486,10 +539,12 @@ def snapshot_teammate(ident, inp, sdir, adir, mode, now):
             if li and (not s.get("last_instruction") or li["ts"] >= int((s["last_instruction"] or {}).get("ts", 0) or 0)):
                 s["last_instruction"] = li
             sp = os.path.join(adir, name + ".spawn.md")
-            if not os.path.exists(sp):
+            if not os.path.exists(sp) or new_life or spawn_header_conv(sp) != conv_id:
                 first = first_user_prompt(tpath)
                 if first:
-                    atomic_write(sp, first)
+                    hdr = "<!-- agent_state conv_id=%s spawned_at=%d -->\n%s\n" % (
+                        conv_id, _int0(s.get("spawned_at")), SPAWN_WARN)
+                    atomic_write(sp, hdr + first)
         atomic_write(path, dump(s), keep_prev=True)
 
 

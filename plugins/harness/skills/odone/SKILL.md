@@ -1,6 +1,6 @@
 ---
 name: odone
-description: "작업 마무리. 테스트 통과 후 실행. Auto-activates when: all tests passed, finalization needed."
+description: "작업 마무리. 테스트 통과 후 실행."
 invocation:
   user_callable: false
   pipeline_callable: true
@@ -23,7 +23,8 @@ shutdown_즉답_절대규칙 (L-U5):
 ```yaml
 UUID_결정:
   UUID=$PIPELINE_UUID
-  mcp__oio__bash_exec(command='mkdir -p $HOME/.claude/session-env/${UUID}/{logs,evidence,plans}')
+  # bash_exec 는 dash 라 {a,b} 중괄호 확장이 안 된다(리터럴 폴더 생성) — 경로를 하나씩 쓴다
+  mcp__oio__bash_exec(command='S=$HOME/.claude/session-env/${UUID}; mkdir -p "$S/logs" "$S/evidence" "$S/plans"')
 
 팀에이전트_UUID_규칙: PIPELINE_UUID 환경변수 값을 그대로 사용. resolve_uuid() 호출 금지.
 예: UUID=$PIPELINE_UUID (환경변수에서 직접 읽기)

@@ -21,6 +21,10 @@
 #       side_writes=<id>:snapshot|suppressed[,<id>:...]
 #       snapshot   → before 스냅샷 .state 안에 그 table 이름의 키가 있어야 한다(키 = table, 'table@…', '….table' 형태 인정).
 #       suppressed → suppress_basis=<억제 방법·원복, skip_reason_min_len 자 이상> 줄이 있어야 한다.
+#   - [deploy-test-gate 2026-11-18] 선택 필드 skip_requires_user_waiver (bool, 기본 false) — true 면 SKIPPED 마커는
+#       사용자 면제 표식 <세션>/deploy_test_waiver('epoch<TAB>대화ID<TAB>pst<TAB>사유', 대화ID·pst 일치, 사유 ≥ skip_reason_min_len)가
+#       있을 때만 통과한다(_qa_user_waiver_valid). 표식은 사용자 /odtgwaiver 입력에서 UserPromptSubmit 만 기록한다.
+#       false·생략이면 종전 동작(에이전트가 SKIPPED+reason 기록). bool 이 아니면 형식 오류(fail-closed).
 #
 # 사용자 지시(2026-10-14, c184): "앞으로도 이런 케이스는 QA 생략하자" — 배포 도구만 바뀌고 앱·서버 소스가 무변경인 사이클.
 # 마커 형식 (${SESSION_DIR}/<marker>):
@@ -32,7 +36,7 @@
 #                   해당되지 않을 때 화면 질문 없이 SKIPPED+근거를 남긴다. 운영 배포 승인은 별도 유지 대상이다. 판정 로직은 무변경)
 #
 # 시간 예산: jq 3~5회 + stat 3~4회. 무거운 명령(git·python·네트워크) 금지(L-1204).
-#   예외 1건 — qa_scope_exempt 의 git 3회(rev-parse·log -1·status, 각각 timeout ${QA_SCOPE_GIT_TIMEOUT:-5}초).
+#   예외 1건 — qa_scope_exempt 의 git 3회(rev-parse·log -1·status, 각각 timeout ${QA_SCOPE_GIT_TIMEOUT:-10}초 — 2026-11-19 NTFS 부하 git status 7초 실측으로 5→10).
 #   사유: 면제 판정에는 "이번 사이클에 바뀐 파일"이 필요하고, 에이전트가 쓰는 목록은 위조 가능해 물리 규칙이 되지 못한다.
 #   승인: c184 team-lead 2026-10-14 15:0x KST(이 함수 한정·timeout 필수). scope 를 선언한 프로젝트에서만 돈다.
 #   실측(Mars NTFS 저장소, 2026-10-14): git status --porcelain 1.6~2.3초. done_gate 예산 13초(open)·Hd3 경로 timeout 10초 안.
@@ -61,13 +65,15 @@ qa_tier_decl_path() {
 }
 
 # qa_tier_load <decl>
-#   선언을 1회 jq 로 읽어 QA_ENABLED / QA_TIERS / QA_MARKER_REL / QA_SKIP_MIN / QA_LABEL / QA_SIDE_WRITES 를 설정한다.
+#   선언을 1회 jq 로 읽어 QA_ENABLED / QA_TIERS / QA_MARKER_REL / QA_SKIP_MIN / QA_LABEL / QA_SIDE_WRITES / QA_SKIP_WAIVER 를 설정한다.
+#   QA_SKIP_WAIVER = "1"(skip_requires_user_waiver=true) | "0"(false·생략).
 #   QA_SIDE_WRITES = "id:table,id:table" (선언 없음 = 빈 값). jq 출력에서는 '-' 로 자리를 지킨다(탭 연속 붕괴 방지).
 #   rc 0=정상, 2=파싱 실패·형식 오류(QA_FAIL_REASON 설정 — 선언 프로젝트에 한해 fail-closed)
 qa_tier_load() {
   local _decl="$1" _out
   QA_FAIL_REASON=""
   QA_SIDE_WRITES=""
+  QA_SKIP_WAIVER="0"
   _out=$(jq -r '
     if type != "object" then error("최상위가 객체가 아님") else . end
     | [ (if (has("enabled") | not) or .enabled == true then "1" else "0" end),
@@ -79,13 +85,21 @@ qa_tier_load() {
           else map(if type == "object" and ((.id // "") | type) == "string" and ((.table // "") | type) == "string"
                       and (.id | test("^[A-Za-z0-9_.-]+$")) and (.table | test("^[A-Za-z0-9_.-]+$"))
                    then .id + ":" + .table else error("side_write_sources 항목 형식 오류") end)
-               | if length == 0 then "-" else join(",") end end)
+               | if length == 0 then "-" else join(",") end end),
+        (if (has("skip_requires_user_waiver") | not) or .skip_requires_user_waiver == false then "0"
+         elif .skip_requires_user_waiver == true then "1"
+         else error("skip_requires_user_waiver 가 bool 이 아님") end)
       ] | join("\t")' "$_decl" 2>/dev/null) || {
-    QA_FAIL_REASON="선언 파일 JSON 파싱 실패 또는 형식 오류(side_write_sources 는 {id,table} 객체 배열, [A-Za-z0-9_.-]): ${_decl}"
+    QA_FAIL_REASON="선언 파일 JSON 파싱 실패 또는 형식 오류(side_write_sources 는 {id,table} 객체 배열, [A-Za-z0-9_.-] · skip_requires_user_waiver 는 bool): ${_decl}"
     return 2
   }
-  IFS=$'\t' read -r QA_ENABLED QA_TIERS QA_MARKER_REL QA_SKIP_MIN QA_LABEL QA_SIDE_WRITES <<< "$_out"
+  IFS=$'\t' read -r QA_ENABLED QA_TIERS QA_MARKER_REL QA_SKIP_MIN QA_LABEL QA_SIDE_WRITES QA_SKIP_WAIVER <<< "$_out"
   [[ "$QA_SIDE_WRITES" == "-" ]] && QA_SIDE_WRITES=""
+  if [[ "$QA_SKIP_WAIVER" != "0" && "$QA_SKIP_WAIVER" != "1" ]]; then
+    QA_FAIL_REASON="선언 파일 판독 결과의 skip_requires_user_waiver 자리가 잘못됐다('${QA_SKIP_WAIVER}') — label 등에 탭이 있는지 확인: ${_decl}"
+    QA_SKIP_WAIVER="0"
+    return 2
+  fi
   if [[ -z "$QA_MARKER_REL" || "$QA_MARKER_REL" == /* || "$QA_MARKER_REL" == *..* ]]; then
     QA_FAIL_REASON="선언 파일의 marker 값이 잘못됐다(세션 디렉터리 기준 상대경로여야 하며 '..' 금지): '${QA_MARKER_REL}'"
     return 2
@@ -142,6 +156,9 @@ qa_marker_valid() {
     if [[ ${#_reason} -lt ${QA_SKIP_MIN:-10} ]]; then
       QA_FAIL_REASON="SKIPPED 인데 reason= 사유가 없거나 짧다(${#_reason}자 < ${QA_SKIP_MIN:-10}자)"; return 1
     fi
+    if [[ "${QA_SKIP_WAIVER:-0}" == "1" ]] && ! _qa_user_waiver_valid "$_sd" "$_pst"; then
+      QA_FAIL_REASON="SKIPPED 는 사용자 면제(/odtgwaiver)가 있어야 한다(qa_tier.json skip_requires_user_waiver=true) — ${QA_WAIVER_DETAIL}"; return 1
+    fi
     QA_RESULT_KIND="SKIPPED"
     return 0
   fi
@@ -171,6 +188,45 @@ qa_marker_valid() {
   fi
   _qa_side_writes_valid "$_m" "$_before" "$_kind" || return 1
   QA_RESULT_KIND="$_kind"
+  return 0
+}
+
+# _qa_user_waiver_valid <session_dir> <pst>   [deploy-test-gate 2026-11-18] (QA_SKIP_WAIVER=1 일 때만 부른다)
+#   사용자 면제 표식 <session_dir>/deploy_test_waiver 를 bash 로 직접 읽는다(jq·python·git 없음 — L-1204 무거운 명령 금지 유지).
+#   표식은 UserPromptSubmit hook 이 사용자 /odtgwaiver 입력에서만 쓴다(write_guard F-ASKQ-PROT·done_gate key 차단으로 에이전트 작성 불가).
+#   형식: 첫 줄 epoch<TAB>대화ID<TAB>pst<TAB>사유. 유효 조건(모두):
+#     심볼릭 링크 아님 ∧ 일반 파일 ∧ 대화ID = <session_dir>/conv_id 첫 줄(공백 제거, 비어 있지 않음)
+#     ∧ pst = 인자 pst(숫자) ∧ epoch 정수 ≥ pst ∧ 사유(앞뒤 공백 제거) 길이 ≥ skip_reason_min_len.
+#   rc 0=유효, 1=무효(QA_WAIVER_DETAIL 에 사유).
+_qa_user_waiver_valid() {
+  local _sd="$1" _pst="${2:-}" _w _line="" _e _c _p _r _cv=""
+  QA_WAIVER_DETAIL=""
+  _w="${_sd}/deploy_test_waiver"
+  if [[ -L "$_w" ]]; then QA_WAIVER_DETAIL="면제 표식이 심볼릭 링크다(무효): ${_w}"; return 1; fi
+  if [[ ! -f "$_w" ]]; then
+    QA_WAIVER_DETAIL="면제 표식 없음(${_w}) — 사용자가 프롬프트에 /odtgwaiver <사유> 를 직접 입력해야 생긴다(에이전트는 만들 수 없다)"; return 1
+  fi
+  if [[ ! "$_pst" =~ ^[0-9]+$ ]]; then QA_WAIVER_DETAIL="사이클 시작 시각을 읽지 못해 면제 표식을 대조할 수 없다"; return 1; fi
+  IFS= read -r _line < "$_w" 2>/dev/null
+  _line="${_line%$'\r'}"
+  IFS=$'\t' read -r _e _c _p _r <<< "$_line"
+  [[ -f "${_sd}/conv_id" ]] && IFS= read -r _cv < "${_sd}/conv_id" 2>/dev/null
+  _cv="${_cv//[[:space:]]/}"
+  if [[ -z "$_cv" || "$_c" != "$_cv" ]]; then
+    QA_WAIVER_DETAIL="면제 표식의 대화ID(${_c:-없음})가 현재 대화ID(${_cv:-없음})와 다르다 — 다른 사이클 표식"; return 1
+  fi
+  if [[ "$_p" != "$_pst" ]]; then
+    QA_WAIVER_DETAIL="면제 표식의 사이클 시작 시각(${_p:-없음})이 현재(${_pst})와 다르다 — 다른 사이클 표식"; return 1
+  fi
+  if [[ ! "$_e" =~ ^[0-9]{1,12}$ ]] || (( 10#$_e < 10#$_pst )); then
+    QA_WAIVER_DETAIL="면제 표식의 기록 시각(${_e:-없음})이 형식 오류이거나 사이클 시작(${_pst}) 이전이다"; return 1
+  fi
+  _r="${_r#"${_r%%[![:space:]]*}"}"
+  _r="${_r%"${_r##*[![:space:]]}"}"
+  if [[ ${#_r} -lt ${QA_SKIP_MIN:-10} ]]; then
+    QA_WAIVER_DETAIL="면제 표식의 사유가 없거나 짧다(${#_r}자 < ${QA_SKIP_MIN:-10}자)"; return 1
+  fi
+  QA_WAIVER_DETAIL="사용자 면제 표식 유효(${_w})"
   return 0
 }
 
@@ -289,8 +345,8 @@ qa_scope_exempt() {
   [[ "$_pst" =~ ^[0-9]+$ ]] || { QA_SCOPE_DETAIL="사이클 시작 시각을 읽지 못했다 — 변경 범위 판정 불가, 마커 요구"; return 3; }
   command -v git >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 || {
     QA_SCOPE_DETAIL="git·timeout 없음 — 판정 불가, 마커 요구"; return 3; }
-  _to="${QA_SCOPE_GIT_TIMEOUT:-5}"
-  [[ "$_to" =~ ^[0-9]+(\.[0-9]+)?$ ]] || _to=5
+  _to="${QA_SCOPE_GIT_TIMEOUT:-10}"
+  [[ "$_to" =~ ^[0-9]+(\.[0-9]+)?$ ]] || _to=10
 
   _top=$(GIT_OPTIONAL_LOCKS=0 timeout "$_to" git -C "${QA_PROJECT_DIR:-.}" rev-parse --show-toplevel 2>/dev/null) || _top=""
   [[ -n "$_top" && -d "$_top" ]] || { QA_SCOPE_DETAIL="git 저장소 판독 실패(rev-parse) — 판정 불가, 마커 요구"; return 3; }
@@ -354,7 +410,7 @@ qa_scope_exempt() {
 
 # qa_block_reason <session_dir>   — 차단 메시지 본문(① 파일 ② 무엇이 틀렸나 ③ 작성 예)을 출력한다.
 qa_block_reason() {
-  local _sd="$1" _m _ts
+  local _sd="$1" _m _ts _skipnote
   _m="${QA_MARKER_PATH:-${_sd}/${QA_MARKER_REL:-evidence/qa_test_done}}"
   _ts=$(date '+%Y-%m-%dT%H:%M:%S%:z')
   printf '%s\n' "① ${_m}" \
@@ -365,8 +421,12 @@ qa_block_reason() {
     printf '%s\n' "   선언된 부수 쓰기 경로(${QA_SIDE_WRITES})가 있으니 PASS·PARTIAL 에 다음 줄을 더한다(경로마다 snapshot=before 스냅샷에 그 표 포함 / suppressed=전송을 끄고 근거 기재):" \
       "   side_writes=<id>:snapshot|suppressed,...   (suppressed 가 있으면) suppress_basis=<억제 방법·원복, ${QA_SKIP_MIN:-10}자 이상>"
   fi
+  _skipnote="   면제는 사용자에게 묻지 않고 에이전트가 판단해 기록한다(사용자 지시 2026-10-27 15:53). reason 이 감사 기록이다 — 근거를 구체적으로 적는다. 운영 배포 승인은 별도다."
+  if [[ "${QA_SKIP_WAIVER:-0}" == "1" ]]; then
+    _skipnote="   이 프로젝트는 qa_tier.json skip_requires_user_waiver=true 다 — SKIPPED 는 사용자가 프롬프트에 /odtgwaiver <사유> 를 직접 입력해 생긴 면제 표식(${_sd}/deploy_test_waiver, 대화ID·사이클 시작 시각 일치)이 있을 때만 통과한다. 에이전트는 표식을 만들 수 없다."
+  fi
   printf '%s\n' "   QA 시험이 해당되지 않을 때(앱·서버 소스 변경 없음, QA 대상 기능 없음 등):" \
     "   mcp__oio__file_write(path=\"${_m}\", overwrite=true, content=\"SKIPPED ${_ts}\\nreason=<면제 판단 근거 — 무엇이 바뀌었고 왜 QA 대상이 아닌가, ${QA_SKIP_MIN:-10}자 이상>\")" \
-    "   면제는 사용자에게 묻지 않고 에이전트가 판단해 기록한다(사용자 지시 2026-10-27 15:53). reason 이 감사 기록이다 — 근거를 구체적으로 적는다. 운영 배포 승인은 별도다." \
+    "${_skipnote}" \
     "   규칙 문서: 프로젝트 .claude/qa_tier.json 의 doc 항목"
 }

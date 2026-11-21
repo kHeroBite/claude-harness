@@ -188,8 +188,8 @@ fi
 # --- H-2 끝 (exit 없음 — 아래 기존 흐름 그대로 진행) ---
 
 # --- KQ_GATE 제거됨 (2026-04-03) ---
-# IDLE: oi 스킵 (메인 직접 처리)
-# 파이프라인 활성: UserPromptSubmit 소프트 메시지로 Skill('oi') 안내
+# IDLE: 라우팅 스킵 (메인 직접 처리)
+# 파이프라인 활성: UserPromptSubmit 소프트 메시지로 Skill('oia') 안내(활성 상태 라우팅도 oia 가 맡는다)
 
 # --- F-CRUD-1: otest_done / make_ok 쓰기 전 CRUD 실행증거 게이트 (사이클31 · 사이클168 도구 확장) ---
 # 배경: 사이클30 otest 가 T3 를 "전필드 DB일치 · PASS" 로 판정했으나 저장 경로를 태우지 않았다.
@@ -352,7 +352,7 @@ _crud_triage_log() {  # $1=class $2=action $3=rc $4=recheck_rc — 자기(마커
 #       MISSING_CRUD_EVIDENCE 중 'crud_대상=false 선언이 AC 본문 요구 내용과 모순' 문구인 줄(그 밖의 사유면 차단).
 #     정보 코드 허용(_CRUD_ASKQ_INFO): 판정에 쓰이지 않는 진행 표시줄뿐이다.
 #     판단 근거로 쓴 실패 코드 줄은 crud_gate_override.log 6번째 칸에 남긴다.
-_CRUD_ASKQ_INFO=" SELF_SCAN_EXCLUDED DB_SCAN_BASE DB_SCAN_FULL DB_SCAN_BASELINE DB_SCAN_BASELINE_IGNORED DB_SCAN_SKIP_PREEXISTING DB_NAME_MENTION_DOC_EXCLUDED DELETED_CONFIRMED CHANGED_FILES_DERIVED CRUD_PATH_SKIP_PREEXISTING CRUD_PATH_SUSPECT_CLEARED START_TIME_UNTRUSTED CRUD_GATE_CACHE ITEM_CRUD_FALSE_COVER_OFF ITEM_CRUD_FALSE_PATH_COVERED INSPECTION_KIND_PATH_COVERED INSPECTION_ONLY_EXEMPT DB_NAME_MENTION_CODE_EXCLUDED CONTENT_OVERRIDE_FACT_DETAIL "
+_CRUD_ASKQ_INFO=" SELF_SCAN_EXCLUDED DB_SCAN_BASE DB_SCAN_FULL DB_SCAN_BASELINE DB_SCAN_BASELINE_IGNORED DB_SCAN_SKIP_PREEXISTING DB_NAME_MENTION_DOC_EXCLUDED DELETED_CONFIRMED CHANGED_FILES_DERIVED CRUD_PATH_SKIP_PREEXISTING CRUD_PATH_SUSPECT_CLEARED START_TIME_UNTRUSTED CRUD_GATE_CACHE ITEM_CRUD_FALSE_COVER_OFF ITEM_CRUD_FALSE_PATH_COVERED INSPECTION_KIND_PATH_COVERED INSPECTION_ONLY_EXEMPT DB_NAME_MENTION_CODE_EXCLUDED CONTENT_OVERRIDE_FACT_DETAIL DB_SCAN_BINARY_SKIPPED "
 #   [c196 oi-fix-2] ITEM_CRUD_FALSE_COVER_OFF = P2(item_crud:false 대칭 면제) 미적용 안내 줄. 판정은 뒤따르는
 #   종전 CRUD_DECLARATION_OVERRIDDEN 줄이 그대로 지므로 정보 코드다(누락 시 첫 줄 break 로 승인 채널 전면 차단).
 #   [c197 odev-5 AC-J3] ITEM_CRUD_FALSE_PATH_COVERED·INSPECTION_KIND_PATH_COVERED·INSPECTION_ONLY_EXEMPT 는
@@ -1240,6 +1240,11 @@ fi
 #          [2026-10-20 conv_179239511726] 화면 승인 재도입으로 복원(728be20 에서 뺐던 항목). 범위는 이 로그 경로 하나다.
 #          기록 주체는 hook 이 부르는 lib/askq_approval.py 뿐이며 도구 호출이 아니므로 이 가드 대상이 아니다.
 #       ③ session-env/*/baseline_untracked/** (D1 기준선 — 위조하면 판정기 diff 가 오염된다)
+#       ⑦ session-env/*/weekly_gate_levels (세션 임계값 표식 — off 표식과 같은 보호, 쓰기·삭제·셸 언급 차단)
+#       ⑦ session-env/*/weekly_gate_off (주간 한도 게이트 세션 off 표식 — 기록 주체는 UserPromptSubmit hook(사용자 입력 /oweeksession)과
+#          SessionStart hook 뿐이다. 쓰면 사용자 몰래 정지·알림이 꺼진다. 에이전트의 삭제(on 방향)도 막는다. 읽기는 file_read 허용. ADR-068)
+#       ⑧ session-env/*/deploy_test_waiver (배포 시험 게이트 사용자 면제 표식 — 기록 주체는 UserPromptSubmit hook(사용자 입력 /odtgwaiver <사유>)뿐이다.
+#          쓰면 배포·QA 시험 없이 DONE 된다. 쓰기·삭제·이동·셸 언급을 막고 읽기는 file_read 허용. session_state key 는 done_gate 가 막는다. ADR-074)
 # 판정: 문자열 경로와 realpath 양쪽, 대소문자 무시 — projects 는 drvfs(.wsl-home/claude-projects) 심볼릭 링크다.
 # 동작: 쓰기뿐 아니라 삭제·이동·이름변경·복사 덮어쓰기·심볼릭 링크·디렉터리 조작까지 차단. 읽기는 비대상.
 #   projects/*/memory/*.md 는 .jsonl 이 아니므로 비대상. hook 자신(기준선 보관)은 도구 호출이 아니라 해당 없음.
@@ -1285,7 +1290,7 @@ _askq_prot() {  # $1=경로 $2=1 이면 디렉터리 조작(하위에 보호 대
     [[ -n "$_x" ]] || continue
     _l="${_x,,}"; _l="${_l%/}"
     case "$_l" in
-      */session-env/*/logs/askq_approval_consumed.log|*/session-env/*/baseline_untracked|*/session-env/*/baseline_untracked/*|*/session-env/*/plan_entry_mark) return 0 ;;
+      */session-env/*/logs/askq_approval_consumed.log|*/session-env/*/baseline_untracked|*/session-env/*/baseline_untracked/*|*/session-env/*/plan_entry_mark|*/session-env/*/weekly_gate_off|*/session-env/*/weekly_gate_levels|*/session-env/*/deploy_test_waiver) return 0 ;;
       */session-env/*/pipeline_start_time) _askq_start_locked "${_x%/*}" && return 0 ;;
       */session-env/*/evidence/ok_started) _askq_start_locked "${_x%/*/*}" 1 && return 0 ;;
     esac
@@ -1309,8 +1314,8 @@ _askq_prot() {  # $1=경로 $2=1 이면 디렉터리 조작(하위에 보호 대
       fi
     done <<<"$_ASKQ_ROOTS"
     if [[ "$2" == "1" && -d "$_x" ]]; then
-      [[ -e "$_x/logs/askq_approval_consumed.log" || -d "$_x/baseline_untracked" || "$_l" == */session-env/*/logs ]] && return 0
-      for _g in "$_x"/*/logs/askq_approval_consumed.log "$_x"/*/baseline_untracked; do
+      [[ -e "$_x/logs/askq_approval_consumed.log" || -d "$_x/baseline_untracked" || -e "$_x/weekly_gate_off" || -e "$_x/weekly_gate_levels" || -e "$_x/deploy_test_waiver" || "$_l" == */session-env/*/logs ]] && return 0
+      for _g in "$_x"/*/logs/askq_approval_consumed.log "$_x"/*/baseline_untracked "$_x"/*/weekly_gate_off "$_x"/*/weekly_gate_levels "$_x"/*/deploy_test_waiver; do
         [[ -e "$_g" ]] && return 0
       done
     fi
@@ -1496,11 +1501,20 @@ _askq_ro_core() {   # [K4 TODO-037] 종전 _askq_ro_cmd 본체(치환 없는 명
   # [사이클206 NEW-O18·O19] 역슬래시는 ★작은따옴표 밖★에서만 거짓으로 본다 — 작은따옴표 안 역슬래시는 셸에서 글자 그대로라
   #   (`grep -o 'a\{0,7\}'`·`grep 'x\|y'` 같은 정규식 패턴) 실행 의미가 없다. 큰따옴표 안·따옴표 밖 역슬래시는 종전대로 거짓.
   #   oio && 분할기도 작은따옴표 안 역슬래시로 따옴표 상태가 바뀌지 않는다(작은따옴표만 짝으로 본다).
-  local _nsq="" _sq2="" _dq2=""
+  # [ovb18 2026-11-18] 큰따옴표 안 `\X` 는 X 가 $ ` " \ 개행이 아니면 bash 가 두 글자 그대로 둔다(실행 의미 없음, 예 grep ".\{5\}").
+  #   그런 글자 이스케이프만 건너뛰고(_nsq 에 넣지 않음) \$ \` \" \\ \<개행>·문자열 끝 역슬래시는 종전대로 거짓. 따옴표 밖 역슬래시도 종전대로 거짓.
+  local _nsq="" _sq2="" _dq2="" _nx=""
   for ((_i = 0; _i < ${#_c}; _i++)); do
     _ch="${_c:_i:1}"
     if [[ -n "$_sq2" ]]; then [[ "$_ch" == "'" ]] && _sq2=""; continue; fi
-    if [[ -n "$_dq2" ]]; then [[ "$_ch" == '"' ]] && _dq2=""; _nsq+="$_ch"; continue; fi
+    if [[ -n "$_dq2" ]]; then
+      if [[ "$_ch" == '\' ]]; then   # [ovb18 2026-11-18]
+        _nx="${_c:_i+1:1}"
+        case "$_nx" in ''|'$'|'`'|'"'|'\'|$'\n') _nsq+="$_ch"; continue ;; esac
+        _i=$((_i + 1)); continue
+      fi
+      [[ "$_ch" == '"' ]] && _dq2=""; _nsq+="$_ch"; continue
+    fi
     case "$_ch" in "'") _sq2=1 ;; '"') _dq2=1; _nsq+="$_ch" ;; *) _nsq+="$_ch" ;; esac
   done
   [[ "$_nsq" == *'\'* ]] && return 1
@@ -2261,6 +2275,87 @@ _askq_hd_first() {
   _AHD_FIRST="$_f"
   return 0
 }
+# ── [askq-ovb1 odev-30 2026-11-11] TODO-056 F-ASKQ-PROT 과차단 해소(사용자 지시 "/oguard 과차단에 막히는 것은 해결하라") ──
+#   읽기만 하는 명령 3꼴을 엄격 읽기 판정으로 더 받는다. 쓰기·삭제·이동 보호와 askq_approval_consumed·baseline_untracked 언급 차단은 그대로다.
+#   (A) _askq_ovb1_assign_ro — 머리 리터럴 대입(`S=/경로; …`)을 뒤 구간의 $S·${S} 에 펼친 명령이 _askq_ro_cmd 참.
+#       값 글자는 [A-Za-z0-9_./:@%+,=~-] 만, 같은 이름 재대입·대입 이름의 다른 쓰임·위험 이름(PATH·HOME·IFS·TMPDIR·LD_*·GIT_* 등)·
+#       펼친 뒤 남은 $(… $? 제외)는 거짓.
+#   (B) _askq_ovb1_ssh_ro — `ssh [-o 키=값|-p 숫자|-q|-T|-n|-4|-6]… 호스트 '<명령>'` 구간의 원격 명령이 _askq_ro_cmd 참이면 그 구간을
+#       true 로 바꾸고 나머지를 _askq_ro_cmd 로 본다(원격 메타 읽기). 원격 명령은 작은따옴표 1개이거나 $ ` \ 없는 큰따옴표 1개만.
+#       그 밖의 ssh 옵션(-L·-R·-D·-J·-F·-i 등)·따옴표 없는 원격 명령·호스트 글자 밖은 거짓.
+#   (C) _askq_ovb1_fake_ok — 트랜스크립트 판정 전용. 첫 구간이 `V=$(mktemp -d [/tmp/…XXX…])` 이고 V 가 다시 쓰이지 않으면, $V·${V} 로
+#       시작하는 경로 단어(`..` 없음)를 지운 나머지에 projects 가 없을 때 참(가짜 임시 HOME 안 대화 파일 픽스처).
+#       링크·복사 계열(ln·link·symlink·mount·rsync·cp·install·tar·cpio 등)·TMPDIR·개행이 있으면 거짓 — 임시 폴더를 실제 폴더에 잇는 길을 막는다.
+#   잔존 한계(정직 고지): 리터럴 /tmp 경로를 스크립트 인자로 넘기는 꼴(`bash t.sh /tmp/x/.claude/projects/a.jsonl`)은 진짜 설정 폴더가
+#       /tmp 아래일 수 있어 종전대로 막는다(같은 명령에서 mktemp 변수로 만들면 통과). 이름 쪼개기 난독화는 종전 한계와 같다.
+_askq_ovb1_expand() {
+  local _c="$1" _rest _n _v _pat _any=0 _k
+  local -A _vals=()
+  local _rx='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=([A-Za-z0-9_./:@%+,=~-]*)[[:space:]]*(;|&&)(.*)$'
+  _AQ1_OUT=""
+  [[ "$_c" == *$'\n'* || "$_c" == *$'\r'* ]] && return 1
+  _rest="$_c"
+  while [[ "$_rest" =~ $_rx ]]; do
+    _n="${BASH_REMATCH[1]}"; _v="${BASH_REMATCH[2]}"; _rest="${BASH_REMATCH[4]}"
+    case "$_n" in PATH|HOME|IFS|ENV|BASH_ENV|TMPDIR|CDPATH|PS4|SHELLOPTS|BASHOPTS|PROMPT_COMMAND|LD_*|GIT_*|BASH_*|CLAUDE_*|SSH_*) return 1 ;; esac
+    [[ -n "${_vals[$_n]+x}" ]] && return 1
+    _vals[$_n]="$_v"; _any=1
+  done
+  [[ $_any -eq 1 ]] || return 1
+  for _n in "${!_vals[@]}"; do
+    _pat='${'"$_n"'}'; _rest="${_rest//"$_pat"/"${_vals[$_n]}"}"
+    while [[ "$_rest" =~ ^(.*)\$${_n}([^A-Za-z0-9_].*)?$ ]]; do _rest="${BASH_REMATCH[1]}${_vals[$_n]}${BASH_REMATCH[2]}"; done
+    # 펼친 뒤에도 그 이름이 단어로 남으면(재대입·read·for·printf -v 등) 거짓
+    [[ "$_rest" =~ (^|[^A-Za-z0-9_])${_n}([^A-Za-z0-9_]|$) ]] && return 1
+  done
+  _k="${_rest//'$?'/}"
+  [[ "$_k" == *'$'* ]] && return 1
+  _AQ1_OUT="$_rest"
+  return 0
+}
+_askq_ovb1_assign_ro() {
+  _askq_ovb1_expand "$1" || return 1
+  _askq_ro_cmd "$_AQ1_OUT"
+}
+_askq_ovb1_ssh_ro() {
+  local _c="$1" _r _hit=0 _in _pre _post _m0 _m1
+  local _rx="(^|[;|&][[:space:]]*)ssh((([[:space:]]+-o[[:space:]]*[A-Za-z]+=[A-Za-z0-9_.:/,-]+)|([[:space:]]+-p[[:space:]]*[0-9]+)|([[:space:]]+-[qTn46]+))*)[[:space:]]+([A-Za-z0-9_.@-]+)[[:space:]]+('([^']*)'|\"([^\"\$\`\\\\]*)\")"
+  [[ "$_c" == *$'\n'* || "$_c" == *$'\r'* ]] && return 1
+  _askq_ovb1_expand "$_c" && _c="$_AQ1_OUT"
+  _r="$_c"
+  while [[ "$_r" =~ $_rx ]]; do
+    _in="${BASH_REMATCH[9]}${BASH_REMATCH[10]}"; _m0="${BASH_REMATCH[0]}"; _m1="${BASH_REMATCH[1]}"
+    [[ -n "${_in//[[:space:]]/}" ]] || return 1
+    _askq_ro_cmd "$_in" || return 1
+    _pre="${_r%%"$_m0"*}"; _post="${_r#*"$_m0"}"
+    _r="${_pre}${_m1}true${_post}"; _hit=$((_hit + 1))
+    [[ $_hit -le 8 ]] || return 1
+  done
+  [[ $_hit -ge 1 ]] || return 1
+  [[ "$_r" =~ (^|[^A-Za-z0-9_.-])ssh([^A-Za-z0-9_.-]|$) ]] && return 1
+  _askq_ro_cmd "$_r"
+}
+_askq_ovb1_fake_ok() {
+  local _c="$1" _v _r _w
+  local _rx='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=\$\(mktemp[[:space:]]+-d([[:space:]]+/tmp/[A-Za-z0-9_.-]*XXX[A-Za-z0-9_.-]*)?\)[[:space:]]*(;|&&)(.*)$'
+  [[ "$_c" == *$'\n'* || "$_c" == *$'\r'* ]] && return 1
+  [[ "$_c" =~ $_rx ]] || return 1
+  _v="${BASH_REMATCH[1]}"; _r="${BASH_REMATCH[4]}"
+  case "$_v" in PATH|HOME|IFS|ENV|BASH_ENV|TMPDIR|CDPATH|LD_*|GIT_*|BASH_*|CLAUDE_*) return 1 ;; esac
+  [[ "${_c,,}" == *tmpdir* ]] && return 1
+  [[ "${_c,,}" =~ (^|[^a-z0-9_])(ln|link|unlink|symlink|mount|bindfs|rsync|cp|install|tar|cpio|pax|mklink|junction)([^a-z0-9_]|$)|symlink|hardlink|link-dest ]] && return 1
+  # $V·${V}·"$V" 로 시작하는 경로 단어를 지운다(.. 가 든 단어는 거짓)
+  local _wrx='(\$\{'"$_v"'\}|\$'"$_v"')([^A-Za-z0-9_][^[:space:];&|<>`()$]*)?'
+  while [[ "$_r" =~ $_wrx ]]; do
+    _w="${BASH_REMATCH[0]}"
+    [[ "$_w" == *'..'* ]] && return 1
+    [[ "$_w" =~ ^\$${_v}[A-Za-z0-9_] ]] && return 1
+    _r="${_r/"$_w"/ AQ1FAKE }"
+  done
+  [[ "$_r" =~ (^|[^A-Za-z0-9_])${_v}([^A-Za-z0-9_]|$) ]] && return 1
+  [[ "${_r,,}" == *projects* ]] && return 1
+  return 0
+}
 _ASKQ_K=""
 case "$TOOL_NAME" in
   mcp__oio__file_write|mcp__oio__file_edit|Write|Edit|MultiEdit|NotebookEdit|mcp__oio__file_delete|\
@@ -2273,7 +2368,7 @@ if [[ -n "$_ASKQ_K" ]]; then
   _ASKQ_TIL="${_ASKQ_TI,,}"
   _ASKQ_HIT=""
   if [[ "$_ASKQ_K" == "shell" ]]; then
-    if [[ "$_ASKQ_TIL" == *askq_approval_consumed* || "$_ASKQ_TIL" == *baseline_untracked* || \
+    if [[ "$_ASKQ_TIL" == *askq_approval_consumed* || "$_ASKQ_TIL" == *baseline_untracked* || "$_ASKQ_TIL" == *weekly_gate_off* || "$_ASKQ_TIL" == *weekly_gate_levels* || "$_ASKQ_TIL" == *deploy_test_waiver* || \
           "$_ASKQ_TIL" == *pipeline_start_time* || "$_ASKQ_TIL" == *ok_started* || "$_ASKQ_TIL" == *evidence* || "$_ASKQ_TIL" == *plan_entry_mark* || \
           "$_ASKQ_TIL" == *projects* ]]; then
       _ASKQ_CMD=$(jq -r '[.command,.cmd] | map(select(type=="string"))[0] // empty' <<<"$_ASKQ_TI" 2>/dev/null || echo "")
@@ -2282,7 +2377,9 @@ if [[ -n "$_ASKQ_K" ]]; then
       _ASKQ_TCL="${_ASKQ_TCMD,,}"
       # [사이클194 (f)] ④·⑤·⑤' 는 엄격 읽기 전용 명령이면 통과(①·③ 은 무관하게 차단 유지).
       _ASKQ_RO=""; _askq_ro_cmd "$_ASKQ_CMD" && _ASKQ_RO=1
+      [[ -z "$_ASKQ_RO" ]] && { _askq_ovb1_assign_ro "$_ASKQ_CMD" || _askq_ovb1_ssh_ro "$_ASKQ_CMD"; } && _ASKQ_RO=1   # [askq-ovb1 odev-30 2026-11-11] 대입 펼침·ssh 원격 읽기
       _ASKQ_RO_T="$_ASKQ_RO"; [[ -z "$_ASKQ_RO_T" ]] && _askq_ro_redir "$_ASKQ_CMD" && _ASKQ_RO_T=1   # [overblock P3d] 트랜스크립트 판정 전용
+      [[ -z "$_ASKQ_RO_T" ]] && _askq_ovb1_fake_ok "$_ASKQ_TCMD" && _ASKQ_RO_T=1   # [askq-ovb1 odev-30 2026-11-11] 트랜스크립트 판정 전용(mktemp 가짜 HOME)
       # [역라우팅 #2 — 설계 전환] 동작어 판정(정규식 군비경쟁)을 버리고 ★보호 이름이 셸 텍스트에 나타나면 기본 차단★ 한다.
       #   otest 실증: if/{ }/!/'rm'/\rm/$(echo rm)/eval/nice/busybox/os.system/subprocess 로 명령 위치 판정이 뚫렸다.
       #   셸 읽기 허용 목록은 두지 않는다(그게 우회 표면이다) — 읽기는 mcp__oio__file_read / list_dir / Grep 으로 한다.
@@ -2298,6 +2395,12 @@ if [[ -n "$_ASKQ_K" ]]; then
         _ASKQ_HIT="셸 명령에 askq_approval_consumed 언급"
       elif [[ "$_ASKQ_CL" == *baseline_untracked* ]]; then
         _ASKQ_HIT="셸 명령에 baseline_untracked 언급"
+      elif [[ "$_ASKQ_CL" == *weekly_gate_off* ]]; then
+        _ASKQ_HIT="셸 명령에 weekly_gate_off(세션 주간 한도 off 표식) 언급"
+      elif [[ "$_ASKQ_CL" == *weekly_gate_levels* ]]; then
+        _ASKQ_HIT="셸 명령에 weekly_gate_levels(세션 주간 한도 임계값 표식) 언급"
+      elif [[ "$_ASKQ_CL" == *deploy_test_waiver* ]]; then
+        _ASKQ_HIT="셸 명령에 deploy_test_waiver(배포 시험 게이트 사용자 면제 표식) 언급"
       elif [[ -z "$_ASKQ_RO" && "$_ASKQ_CL" == *plan_entry_mark* ]]; then
         _ASKQ_HIT="셸 명령에 plan_entry_mark 언급(엄격 읽기 전용 아님)"
       # 트랜스크립트: 'projects' 와 'jsonl' 이 텍스트 어디에든 함께 있으면 차단(떨어져 있어도 — os.path.join 분할 우회 실측, odev-1 T40/T40b).
@@ -2321,7 +2424,7 @@ if [[ -n "$_ASKQ_K" ]]; then
         _ASKQ_HIT="evidence/ 디렉터리 삭제·이동(ok_started 소실)"
       fi
     fi
-  elif [[ "$_ASKQ_K" == "dir" || "$_ASKQ_TIL" == *askq_approval_consumed* || "$_ASKQ_TIL" == *baseline_untracked* || "$_ASKQ_TIL" == *.jsonl* || "$_ASKQ_TIL" == *pipeline_start_time* || "$_ASKQ_TIL" == *ok_started* || "$_ASKQ_TIL" == *plan_entry_mark* ]]; then
+  elif [[ "$_ASKQ_K" == "dir" || "$_ASKQ_TIL" == *askq_approval_consumed* || "$_ASKQ_TIL" == *baseline_untracked* || "$_ASKQ_TIL" == *weekly_gate_off* || "$_ASKQ_TIL" == *weekly_gate_levels* || "$_ASKQ_TIL" == *deploy_test_waiver* || "$_ASKQ_TIL" == *.jsonl* || "$_ASKQ_TIL" == *pipeline_start_time* || "$_ASKQ_TIL" == *ok_started* || "$_ASKQ_TIL" == *plan_entry_mark* ]]; then
     _askq_flag=0; [[ "$_ASKQ_K" == "dir" ]] && _askq_flag=1
     _askq_base=$(jq -r '[.source,.src,.path,.file_path,.filepath] | map(select(type=="string" and . != ""))[0] // empty' <<<"$_ASKQ_TI" 2>/dev/null)
     _askq_list=$(jq -r '[.path,.file_path,.filepath,.source,.src,.destination,.dest,.dst,.target,.to,.new_name,.name,.new_path,.link_path,.link] | map(select(type=="string" and . != ""))[]' <<<"$_ASKQ_TI" 2>/dev/null)
@@ -2340,9 +2443,35 @@ if [[ -n "$_ASKQ_K" ]]; then
     # [사이클182 항목1] 차단 표식 — 이후 1800초 안에 작성·실행하는 스크립트 본문을 재판정한다(lib/script_recheck.sh)
     declare -F sr_mark_block >/dev/null 2>&1 || source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/script_recheck.sh" 2>/dev/null || true
     declare -F sr_mark_block >/dev/null 2>&1 && sr_mark_block "F-ASKQ-PROT" "$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)" >/dev/null 2>&1
-    echo "{\"decision\":\"block\",\"reason\":\"🚫 [F-ASKQ-PROT] CRUD 판정 근거(트랜스크립트 *.jsonl · 화면 승인 소비 기록 logs/askq_approval_consumed.log · baseline_untracked/ · plan_entry_mark · 파이프라인 진행 중 pipeline_start_time·evidence/ok_started)는 에이전트(메인·팀 공통)가 쓰거나 지우거나 옮길 수 없습니다(${TOOL_NAME}: ${_ASKQ_HIT_J}). pipeline_start_time·ok_started 는 state=IDLE 또는 PLAN+classification=OK(ok 진입 구간)에서만 기록할 수 있습니다(ok_started 와 evidence/ 정리는 FINISH 도 허용). 셸 명령은 엄격 읽기 전용 명령(grep·cat·head·tail·wc·ls·stat·find·sort·uniq·cut·date·test·echo·printf·cd·git 조회·xargs 읽기 등만으로 된 단순 명령·파이프, 리다이렉트·명령치환 없음)일 때만 pipeline_start_time·ok_started·evidence·트랜스크립트 언급이 허용되고, askq_approval_consumed·baseline_untracked 는 언급만으로 차단됩니다. 그 밖의 읽기는 mcp__oio__file_read · mcp__oio__list_dir · Grep 도구를 쓰십시오.\"}"
+    echo "{\"decision\":\"block\",\"reason\":\"🚫 [F-ASKQ-PROT] CRUD 판정 근거(트랜스크립트 *.jsonl · 화면 승인 소비 기록 logs/askq_approval_consumed.log · baseline_untracked/ · plan_entry_mark · 세션 주간 한도 off 표식 weekly_gate_off · 임계값 표식 weekly_gate_levels · 배포 시험 면제 표식 deploy_test_waiver · 파이프라인 진행 중 pipeline_start_time·evidence/ok_started)는 에이전트(메인·팀 공통)가 쓰거나 지우거나 옮길 수 없습니다(${TOOL_NAME}: ${_ASKQ_HIT_J}). pipeline_start_time·ok_started 는 state=IDLE 또는 PLAN+classification=OK(ok 진입 구간)에서만 기록할 수 있습니다(ok_started 와 evidence/ 정리는 FINISH 도 허용). 셸 명령은 엄격 읽기 전용 명령(grep·cat·head·tail·wc·ls·stat·find·sort·uniq·cut·date·test·echo·printf·cd·git 조회·xargs 읽기 등만으로 된 단순 명령·파이프, 리다이렉트·명령치환 없음, 큰따옴표 안 역슬래시는 달러·백틱·큰따옴표·역슬래시를 뺀 글자 이스케이프만 허용 — 정규식은 작은따옴표 권장)일 때만 pipeline_start_time·ok_started·evidence·트랜스크립트 언급이 허용되고, askq_approval_consumed·baseline_untracked·weekly_gate_off·deploy_test_waiver 는 언급만으로 차단됩니다(세션 off 표식은 사용자가 /oweeksession on|off 로, 배포 시험 면제 표식은 사용자가 /odtgwaiver <사유> 로만 바꾼다). 그 밖의 읽기는 mcp__oio__file_read · mcp__oio__list_dir · Grep 도구를 쓰십시오.\"}"
     exit 2
   fi
+fi
+
+# ── F-PLANREF-PROT (TODO-002): 정본 참조 자기 신고(plan_reads.log)·비상 스위치(DISABLE_PLAN_REF_GATE) 위조 차단 ──
+#   정상 기록 주체는 hook 프로세스(PostToolUse_plan_read_log.sh)와 사용자 셸이다. 에이전트 도구 호출만 막는다.
+#   셸은 엄격 읽기 전용(_askq_ro_cmd)이면 언급을 허용한다. 판정 실패는 차단(fail-closed).
+_PRP_HIT=""
+case "$TOOL_NAME" in
+  mcp__oio__file_write|mcp__oio__file_edit|mcp__oio__file_delete|mcp__oio__file_move|mcp__oio__file_copy|mcp__oio__file_rename|mcp__oio__file_symlink|Write|Edit|MultiEdit|NotebookEdit)
+    _PRP_TI=$(echo "$INPUT" | jq -r '.tool_input | [.path,.file_path,.filepath,.source,.destination,.target,.new_name] | map(select(type=="string"))[]' 2>/dev/null)
+    while IFS= read -r _prp_p; do
+      [[ -n "$_prp_p" ]] || continue
+      case "$_prp_p" in
+        */session-env/*/plan_reads.log|plan_reads.log) _PRP_HIT="plan_reads.log 경로(${TOOL_NAME})" ;;
+        */hooks/DISABLE_PLAN_REF_GATE|DISABLE_PLAN_REF_GATE) _PRP_HIT="DISABLE_PLAN_REF_GATE 경로(${TOOL_NAME})" ;;
+      esac
+    done <<<"$_PRP_TI" ;;
+  mcp__oio__bash_exec|Bash)
+    _PRP_C=$(echo "$INPUT" | jq -r '.tool_input.command // .tool_input.cmd // empty' 2>/dev/null)
+    if [[ "$_PRP_C" == *plan_reads.log* || "$_PRP_C" == *DISABLE_PLAN_REF_GATE* ]]; then
+      declare -F _askq_ro_cmd >/dev/null 2>&1 && _askq_ro_cmd "$_PRP_C" || _PRP_HIT="셸 명령에 plan_reads.log·DISABLE_PLAN_REF_GATE 언급(읽기 전용 아님)"
+    fi ;;
+esac
+if [[ -n "$_PRP_HIT" ]]; then
+  _PRP_HIT_J=$(printf '%s' "$_PRP_HIT" | tr '"\\' "''")
+  echo "{\"decision\":\"block\",\"reason\":\"🚫 [F-PLANREF-PROT] 정본 참조 자기 신고 기록(session-env/<U>/plan_reads.log)과 비상 스위치(hooks/DISABLE_PLAN_REF_GATE)는 hook·사용자만 씁니다(${_PRP_HIT_J}). 읽기는 mcp__oio__file_read 또는 엄격 읽기 전용 셸 명령으로 하십시오. 정본을 실제로 읽으면 PostToolUse hook 이 기록합니다.\"}"
+  exit 2
 fi
 
 # ── F-NO-BYPASS (사이클194 g①): file 도구가 막힌 경로를 셸로 다시 쓰는 우회 차단 ──
@@ -3422,6 +3551,92 @@ _wg_ds_qabs() {  # $1=토큰 → 0 = 따옴표 한 쌍으로 감싼 리터럴 �
   _WG_DS_QA="$_a"
   return 0
 }
+# [ovb18 2026-11-18] F-DESTROY-1 (C) working_dir 기준 상대 rm 판정 — oio bash_exec 는 tool_input 의 working_dir(→workdir→cwd 순 첫 값)가
+#   실재 디렉터리일 때만 그 폴더를 실행 위치로 쓰고(없으면 INVALID_PARAM 실패), 같은 셸 안에서 실행 위치를 바꿀 수단이 없으면 상대 대상은 그 폴더 기준으로 확정된다.
+#   참(0) 조건: ① 유효 working_dir 가 / 로 시작·$·백틱·개행 없음·실재·realpath 가 / 아님 ② env/environ/environment 인자가 모두 비어 있음
+#   ③ 명령 원문 화이트리스트(rm·unlink·shred 피연산자를 뺀 모든 단어가 [A-Za-z0-9_./=:@%+-] 만, 피연산자는 따옴표 한 쌍 허용)
+#   ④ shlex 로 푼 단어에 cd·pushd·popd·env·eval·exec·source·.·alias·function·trap·builtin·command·enable·CDPATH(=) 없음, 함수 정의 꼴 없음
+#   ⑤ 피연산자가 화이트리스트 글자만·- 로 시작 안 함·. .. ./ ../ 아님 ⑥ realpath(working_dir/피연산자)가 working_dir 안
+#   ⑦ 그 경로가 보호 경로(HOME·두 설정 루트와 hooks·hooks/lib·skills·session-env·projects)와 같거나 조상이 아니고 두 설정 루트의 hooks·skills 안이 아님.
+#   하나라도 어긋나거나 판정 오류·시간 초과면 거짓(1) → 종전 _DS_BAD 차단.
+_WG_DS_WDREL_PY='import os, re, shlex, sys
+op = sys.argv[1]
+wd = sys.argv[2]
+s = sys.stdin.read()
+WL = re.compile(r"^[A-Za-z0-9_./=:@%+-]+$")
+OPS = ("rm", "unlink", "shred")
+BAN = set(("cd", "pushd", "popd", "env", "eval", "exec", "source", ".", "alias", "function", "trap", "builtin", "command", "enable"))
+Q = (chr(34), chr(39))
+def judge():
+    for seg in re.split(r"[;&|\n]", s):
+        ws = [w for w in re.split(r"\s+", seg) if w]
+        if not ws:
+            continue
+        isrm = ws[0] in OPS
+        for i, w in enumerate(ws):
+            if WL.match(w):
+                continue
+            if isrm and i > 0 and len(w) >= 3 and w[0] == w[-1] and w[0] in Q and WL.match(w[1:-1]) and not w[1:].startswith("-"):
+                continue
+            return False
+    if re.search(r"[A-Za-z_][A-Za-z0-9_.:-]*\s*\(\s*\)", s):
+        return False
+    for w in shlex.split(s, posix=True):
+        w = w.strip(";&|()")
+        if w in BAN or w == "CDPATH" or w.startswith("CDPATH="):
+            return False
+    if not op or op.startswith("-") or op in (".", "..", "./", "../") or not WL.match(op):
+        return False
+    wr = os.path.realpath(wd)
+    if wr == "/" or not os.path.isdir(wr):
+        return False
+    r = os.path.realpath(os.path.join(wr, op))
+    if not r.startswith(wr + "/"):
+        return False
+    h = os.environ.get("HOME", "")
+    roots = [b for b in ((h + "/.claude") if h else "", os.environ.get("CLAUDE_CONFIG_DIR", "")) if b]
+    prot = []
+    if h:
+        prot.append(h)
+    sub = []
+    for b in roots:
+        prot.append(b)
+        for e in ("/hooks", "/hooks/lib", "/skills", "/session-env", "/projects"):
+            prot.append(b + e)
+        sub.extend((b + "/hooks", b + "/skills"))
+    for p in prot:
+        for q in (os.path.normpath(p), os.path.realpath(p)):
+            if q == r or q.startswith(r + "/"):
+                return False
+    for p in sub:
+        for q in (os.path.normpath(p), os.path.realpath(p)):
+            if r == q or r.startswith(q + "/"):
+                return False
+    return True
+try:
+    ok = judge()
+except BaseException:
+    ok = False
+sys.stdout.write("OK" if ok else "NO")
+'
+_wg_ds_wdrel() {  # [ovb18 2026-11-18] $1=(C) 피연산자 토큰 → 0 = working_dir 기준으로 확정되는 안전한 상대 대상
+  local _o="$1" _q _wd _wr _r
+  _q="${_o:0:1}"
+  if [[ "$_q" == '"' || "$_q" == "'" ]]; then
+    (( ${#_o} >= 3 )) && [[ "${_o: -1}" == "$_q" ]] || return 1
+    _o="${_o:1:${#_o}-2}"
+  fi
+  [[ -n "$_o" && "$_o" != -* ]] || return 1
+  [[ "$_o" =~ ^[A-Za-z0-9_./=:@%+-]+$ ]] || return 1
+  case "$_o" in .|..|./|../) return 1 ;; esac
+  _wd=$(jq -r '[.tool_input.working_dir, .tool_input.workdir, .tool_input.cwd] | map(select(type == "string" and . != ""))[0] // empty' <<<"$INPUT" 2>/dev/null) || return 1
+  [[ "$_wd" == /* && "$_wd" != *'$'* && "$_wd" != *'`'* && "$_wd" != *$'\n'* && -d "$_wd" ]] || return 1
+  jq -e '[.tool_input.env, .tool_input.environ, .tool_input.environment] | map(select(. != null and . != "" and . != {} and . != [])) | length == 0' <<<"$INPUT" >/dev/null 2>&1 || return 1
+  _wr=$(realpath -e -- "$_wd" 2>/dev/null) || return 1
+  [[ -n "$_wr" && "$_wr" != / ]] || return 1
+  _r=$(printf '%s' "$_DS_CMD" | timeout 3 python3 -I -B -c "$_WG_DS_WDREL_PY" "$_o" "$_wr" 2>/dev/null) || return 1
+  [[ "$_r" == OK ]]
+}
 # [overblock P2 2026-11-05] F-DESTROY-1 (D) 해석기 코드 출처 판정기 — 출력 CLEAN|HIT|OPAQUE. 작은따옴표 없는 python 본문이다.
 _WG_DS_INTERP_PY='import re, sys
 s = sys.stdin.read()
@@ -3430,6 +3645,32 @@ def out(v):
     sys.exit(0)
 INTERP = re.compile(r"(^|[^-A-Za-z0-9_./])(perl|python3?|ruby|node)\b")
 DESTROY = re.compile(r"(unlink|os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|rmtree|fs\.unlinkSync|fs\.rmSync|fs\.unlink|File\.delete|FileUtils\.rm)")
+import ast
+DSET = set(("remove", "unlink", "rmdir", "removedirs", "rmtree", "truncate", "ftruncate", "removexattr", "unlinkat"))
+DYN = set(("exec", "eval", "compile", "__import__", "getattr", "importlib", "runpy", "subprocess", "system", "popen", "globals", "locals", "vars", "__builtins__", "builtins", "__dict__", "__getattribute__", "__globals__", "attrgetter", "methodcaller", "import_module", "load_module", "ctypes", "pty"))
+PYGATE = re.compile(r"(remove|rmdir|removedirs)")
+DYNRX = re.compile(r"^(exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?|popen[234]?)$")
+def bad_name(x):
+    return x in DSET or x in DYN or bool(DYNRX.match(x))
+def py_hit(t):
+    try:
+        tree = ast.parse(t)
+    except BaseException:
+        return True
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.Name) and bad_name(nd.id):
+            return True
+        if isinstance(nd, ast.Attribute) and bad_name(nd.attr):
+            return True
+        if isinstance(nd, (ast.Import, ast.ImportFrom)):
+            parts = []
+            for a in nd.names:
+                parts.extend(a.name.split("."))
+            if isinstance(nd, ast.ImportFrom) and nd.module:
+                parts.extend(nd.module.split("."))
+            if any(bad_name(p) for p in parts):
+                return True
+    return False
 RISKY = re.compile(r"(^|[^-A-Za-z0-9_.])(sh|bash|dash|zsh|ksh|fish|eval|exec|source|xargs|parallel|watch|ssh|su|sudo|doas|tmux|screen|script|compile|runpy|importlib|require|load|do|then|alias|trap)(?=\s|$|\(|;|\||&|\))|--split-string|-exec|(^|\s)\.\s")
 if "`" in s or "$(" in s or "<(" in s or ">(" in s or RISKY.search(s):
     out("OPAQUE")
@@ -3636,11 +3877,79 @@ for cm in cmds:
     if not has_flag and not (stdin_lit and not positional):
         bad = True
         continue
-    if any(DESTROY.search(t) for t in texts):
-        hit = True
+    for t in texts:
+        if kind == "python":
+            if (DESTROY.search(t) or PYGATE.search(t)) and py_hit(t):
+                hit = True
+        elif DESTROY.search(t):
+            hit = True
 if mentions == 0 or bad or (writes and outside):
     out("OPAQUE")
 out("HIT" if hit else "CLEAN")
+'
+# [ovb17 2026-11-17] (C) cd 뒤 상대경로 rm 사유용 기준 경로 계산기 — 출력 ""|CD|CD<TAB><절대경로>. 작은따옴표 없는 python 본문이다.
+_WG_DS_CDREL_PY='import re, shlex, sys, os
+bad = sys.argv[1].strip(chr(34) + chr(39))
+s = sys.stdin.read()
+def out(v):
+    sys.stdout.write(v)
+    sys.exit(0)
+def fallback():
+    out("CD" if re.search(r"(^|[;&|])\s*cd(\s|$)", s) else "")
+def lit(a):
+    return bool(a) and a != "-" and not re.search(r"[$`*?\[~{]", a)
+try:
+    if "\n" in s:
+        raise ValueError("nl")
+    lx = shlex.shlex(s, posix=True, punctuation_chars=True)
+    lx.whitespace_split = True
+    toks = list(lx)
+except BaseException:
+    fallback()
+if "(" in toks or ")" in toks:
+    fallback()
+SEP = (";", "&&", "||", "|", "&", ";;", "|&")
+segs = [[]]
+for t in toks:
+    if t in SEP:
+        segs.append([])
+    else:
+        segs[-1].append(t)
+cwd = None
+seen = False
+for seg in segs:
+    if not seg:
+        continue
+    h = seg[0]
+    if h == "cd":
+        seen = True
+        args = []
+        for t in seg[1:]:
+            if t[:1] in "<>&":
+                if args and args[-1].isdigit():
+                    args.pop()
+                break
+            args.append(t)
+        args = [a for a in args if a not in ("-P", "-L")]
+        if len(args) == 1 and lit(args[0]):
+            a = args[0]
+            if a.startswith("/"):
+                cwd = os.path.normpath(a)
+            elif cwd is not None:
+                cwd = os.path.normpath(os.path.join(cwd, a))
+        else:
+            cwd = None
+    elif h in ("rm", "unlink", "shred"):
+        ops = [t for t in seg[1:] if not t.startswith("-")]
+        if bad in ops:
+            if not seen:
+                out("")
+            if cwd is not None and lit(bad):
+                alt = os.path.normpath(os.path.join(cwd, bad))
+                if not re.search(r"\s", alt):
+                    out("CD\t" + alt)
+            out("CD")
+out("")
 '
 if [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] && [[ ! -f "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_DESTROY_GUARD" ]]; then
   _wg_pre _DS_CMD "$_WG_CMD_OC" '.tool_input.command // .tool_input.cmd // empty'   # c205 D-9
@@ -3653,7 +3962,7 @@ if [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] && [[ ! -f "${HARNESS_HOME:-$HOME
     #   `python3 -c "import shutil; shutil.rmtree('.')"` 는 ; 로 쪼개면 -c 와 rmtree 가
     #   서로 다른 조각으로 찢어져 판정이 무력화된다. 그래서 분리보다 먼저 본다.
     if echo "$_DS_CMD" | grep -qP '(^|[^-[:alnum:]_./])(perl|python3?|ruby|node)\b' \
-       && echo "$_DS_CMD" | grep -qP '(unlink|os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|rmtree|fs\.unlinkSync|fs\.rmSync|fs\.unlink|File\.delete|FileUtils\.rm)'; then
+       && echo "$_DS_CMD" | grep -qP '(unlink|os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|rmtree|fs\.unlinkSync|fs\.rmSync|fs\.unlink|File\.delete|FileUtils\.rm|from\s+\S+\s+import\s[^;\n]*\b(remove|rmdir|removedirs)\b|getattr\s*\([^)]*(remove|rmdir|removedirs))'; then
       # [overblock P2 2026-11-05] 해석기 단어와 파괴 단어가 둘 다 있어도, 파괴 단어가 해석기 명령 밖(예: grep 패턴)에만 있으면 막지 않는다.
       #   _WG_DS_INTERP_PY 가 해석기 명령마다 코드 출처를 본다. 리터럴 인용 -c/-e 인자·인용 heredoc(<<'EOF') 본문·리터럴 here-string 만
       #   볼 수 있는 코드로 인정하고, 그 해석기 명령의 인자·본문 전체에서 파괴 단어를 찾는다(HIT = 차단).
@@ -3728,12 +4037,45 @@ if [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] && [[ ! -f "${HARNESS_HOME:-$HOME
               \$*|\"\$*|\'\$*) continue ;;    # 변수 — 정적 판정 불가, fail-open (한계 ①)
               '{}'|';'|'+') continue ;;       # find -exec 잔여 토큰
               [0-9]\>*|\>*|\>\>*|\<*|\&\>*) continue ;;   # 리다이렉션 토큰 — 삭제 대상 아님
-              *) _DS_BAD="$_ds_o"; break ;;
+              *) _wg_ds_wdrel "$_ds_o" && continue   # [ovb18 2026-11-18] 존재하는 절대 working_dir 기준으로 확정되는 상대 대상 → 안전
+                 _DS_BAD="$_ds_o"; break ;;
             esac
           done
           set +f
           if [[ -n "$_DS_BAD" ]]; then
             _DS_REASON="rm/unlink/shred 의 삭제 대상이 상대경로입니다: '${_DS_BAD}'"
+            # [ovb17 2026-11-17] 앞쪽에 cd 가 있으면 사유를 구분하고, 기준 경로를 글자로 계산할 수 있으면 절대경로 대안을 덧붙인다(판정·rc 무변경)
+            _ds_cdi=$(printf '%s' "$_DS_CMD" | timeout 3 python3 -I -B -c "$_WG_DS_CDREL_PY" "$_DS_BAD" 2>/dev/null) || _ds_cdi=""
+            if [[ "$_ds_cdi" == CD* ]]; then
+              _DS_REASON+=" — cd 뒤 상대경로 삭제입니다(같은 명령 앞쪽 cd 가 실패하면 다른 위치를 지웁니다)"
+              if [[ "$_ds_cdi" == CD$'\t'/* ]]; then _DS_REASON+=" → 대안: rm -rf ${_ds_cdi#CD$'\t'}"; fi
+            fi
+            break
+          fi
+        fi
+        # [ovb18 2026-11-18] (C') env 경유 rm/unlink/shred — 종전 (C) 는 명령 위치가 env 이면 보지 않아 `env -C ~ rm -rf .claude` 가 통과했다.
+        #   env 의 -C/--chdir(묶음 옵션 포함)는 실행 위치를 바꾸므로 대상과 무관하게 차단한다. 그 밖에는 rm 뒤 피연산자에 상대경로가 있으면 차단한다
+        #   (옵션·절대경로·변수만이면 (C) 와 같이 통과). working_dir 예외(_wg_ds_wdrel)는 여기에 적용하지 않는다.
+        if echo "$_ds_seg" | grep -qP '^\s*(?:sudo\s+)?env(\s|$)' && echo "$_ds_seg" | grep -qP '(^|\s)(rm|unlink|shred)(\s|$)'; then
+          _ds_ep=$(echo "$_ds_seg" | grep -oP '^.*?(?=\s(rm|unlink|shred)(\s|$))' | head -1)
+          if echo "$_ds_ep" | grep -qP '(^|\s)(-[A-Za-z]*C|--chdir)'; then
+            _DS_REASON="env -C/--chdir 로 실행 위치를 바꾼 뒤 rm/unlink/shred 를 실행합니다 — 삭제 위치를 정적으로 확정할 수 없습니다"
+            break
+          fi
+          _DS_OPS=$(echo "$_ds_seg" | grep -oP '\s(?:rm|unlink|shred)\s+\K.*$' | head -1)
+          _DS_BAD=""
+          set -f
+          for _ds_o in $_DS_OPS; do
+            case "$_ds_o" in
+              -*|/*) continue ;;
+              \$*|\"\$*|\'\$*) continue ;;
+              [0-9]\>*|\>*|\>\>*|\<*|\&\>*) continue ;;
+              *) _DS_BAD="$_ds_o"; break ;;
+            esac
+          done
+          set +f
+          if [[ -n "$_DS_BAD" ]]; then
+            _DS_REASON="env 경유 rm/unlink/shred 의 삭제 대상이 상대경로입니다: '${_DS_BAD}'"
             break
           fi
         fi
@@ -4554,9 +4896,10 @@ print("OK "+(";".join(changed) or "변경없음"))
       fi
       # python 쓰기(open w/a·write_text 등)도 직접 쓰기로 본다 (ohook-4 bypass C1c)
       [[ "$_R3_DIRECT" == "0" ]] && _r3_py_write "$_R3_CMD" && _R3_DIRECT=1
-      # 변수 경유 리다이렉트(F=<SD>/state; echo DONE > $F) 등 — 쓰기 흔적 + DONE 토큰이면 마커 검사 대상 (C1b)
+      # 변수 경유 리다이렉트(F=<SD>/state; echo DONE > $F) 등 — 쓰기 흔적 + DONE·FINISH 토큰이면 done_gate 검사 대상 (C1b)
+      #   [deploy-test-gate 2026-11-18] FINISH 토큰도 센다(FINISH 직행도 done_gate 4-7 배포 시험 게이트를 지나야 한다).
       _R3_DONE_HINT=0
-      if printf '%s' "$_R3_CMD" | grep -qP '\bDONE\b' \
+      if printf '%s' "$_R3_CMD" | grep -qP '\b(DONE|FINISH)\b' \
          && printf '%s' "$_R3_CMD" | grep -qP '(>|\btee\b|\bsed\b[^|;&]*-i|\b(cp|mv|install|dd)\b|\bpython3?\b|\bperl\b|\bprintf\b|\becho\b)'; then
         _R3_DONE_HINT=1
       fi
@@ -4590,13 +4933,19 @@ print("OK "+(";".join(changed) or "변경없음"))
               _ "$_R3_SSD" "$_R3_FROM" "$_R3_TO" >/dev/null 2>&1 || true
           fi
         fi
-        # (2) DONE 쓰기 → done_gate 마커 검사 재사용(단일 출처)
-        #     새 값을 특정하지 못했더라도 쓰기 흔적 + DONE 토큰이 있으면 DONE 쓰기로 간주한다(오탐 비용 = 마커 무효일 때만 차단).
+        # (2) DONE·FINISH 쓰기 → done_gate 검사 재사용(단일 출처)
+        #     새 값을 특정하지 못했더라도 쓰기 흔적 + DONE·FINISH 토큰이 있으면 그 쓰기로 간주한다(오탐 비용 = 게이트 미충족일 때만 차단).
+        #     [deploy-test-gate 2026-11-18] FINISH(TEST·DEV·PLAN→FINISH 직행 포함)도 done_gate(value=FINISH → 4-7 만 검사)를 지나게 한다.
+        #     실측: 셸 리다이렉트·state_write·tee 로 state=FINISH 를 쓰면 종전엔 관찰만 하고 통과했다.
+        #     첫 상태 토큰이 다른 값이어도(echo PLAN; echo FINISH > state) 명령에 DONE·FINISH 토큰이 있으면 검사한다.
+        #     둘 다 있으면 DONE 으로 본다(DONE 검사는 4-7 을 포함하는 상위 검사다).
         _R3_CHK="$_R3_TO"
-        [[ -z "$_R3_CHK" && "$_R3_DONE_HINT" == "1" ]] && _R3_CHK="DONE"
-        if [[ "$_R3_CHK" == "DONE" && -r "${HARNESS_HOME:-$HOME/.harness}/current/hooks/PreToolUse_done_gate.sh" ]]; then
+        if [[ "$_R3_CHK" != "DONE" && "$_R3_CHK" != "FINISH" ]] && printf '%s' "$_R3_CMD" | grep -qP '\b(DONE|FINISH)\b'; then
+          if printf '%s' "$_R3_CMD" | grep -qP '\bDONE\b'; then _R3_CHK="DONE"; else _R3_CHK="FINISH"; fi
+        fi
+        if [[ ( "$_R3_CHK" == "DONE" || "$_R3_CHK" == "FINISH" ) && -r "${HARNESS_HOME:-$HOME/.harness}/current/hooks/PreToolUse_done_gate.sh" ]]; then
           _R3_DG_RC=0
-          _R3_DG_OUT=$(jq -cn --arg s "$_R3_SU" '{session_id:$s, tool_name:"mcp__oio__session_state", tool_input:{key:"state", value:"DONE"}}' 2>/dev/null \
+          _R3_DG_OUT=$(jq -cn --arg s "$_R3_SU" --arg v "$_R3_CHK" '{session_id:$s, tool_name:"mcp__oio__session_state", tool_input:{key:"state", value:$v}}' 2>/dev/null \
             | env -u PIPELINE_UUID DONE_GATE_MODE=marker timeout 10 bash "${HARNESS_HOME:-$HOME/.harness}/current/hooks/PreToolUse_done_gate.sh" 2>/dev/null) || _R3_DG_RC=$?
           # [사이클182 반복1 A3] done_gate 가 시간 초과(124)·강제 종료(137)면 종전에는 rc≠2 라 통과했다
           #   (실측: done_gate 12초 지연 → rc=0, 대조 rc=2 [Hd3]). 판정불가로 기록하고 판정을 계속한다 —
@@ -4606,7 +4955,7 @@ print("OK "+(";".join(changed) or "변경없음"))
           fi
           if [[ "$_R3_DG_RC" -eq 2 ]]; then
             _R3_DG_R=$(printf '%s' "$_R3_DG_OUT" | jq -r '.reason // empty' 2>/dev/null)
-            _r3_block "DONE-BASH" "⛔ [Hd3] bash 로 state=DONE 을 직접 쓰는 경로도 done_gate 와 같은 마커 검사를 받습니다.
+            _r3_block "DONE-BASH" "⛔ [Hd3] bash 로 state=${_R3_CHK} 을 직접 쓰는 경로도 done_gate 와 같은 검사(DONE 은 마커·배포 시험, FINISH 는 배포 시험 게이트 4-7)를 받습니다.
 ${_R3_DG_R:-필수 증거 마커 미충족}"
           fi
         fi
@@ -5595,7 +5944,7 @@ except Exception: print("")
       # A) .claude/ 또는 session-env 참조 + NTFS 프로젝트 경로(/mnt/[c-z]/) 미참조 + 명령치환 없음 → 오케스트레이션 허용
       # Fix 2 (L-NEW): 체인 명령(&&, ||, ;)은 .claude/ 전용 시 허용 — oinit Step 0 등 조건 체크 명령 지원
       # Fix 2-ext: 명령치환($(...) 또는 백틱)만 차단 — bash ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/x.sh $(...hidden_ntfs...) 우회 방지 (F-NEW-2)
-      # L-NEW-ALLOW: oinit/oi/oresume/ointaug 등 메타 제어 명령은 파이프라인 상태 무관 허용
+      # L-NEW-ALLOW: oinit/oqa/oresume/ointaug/oia 등 메타 제어 명령은 파이프라인 상태 무관 허용([OIA-DUAL] 이 분기는 스킬 이름을 보지 않아 코드 변경 없음)
       if echo "$_BASH_CMD" | grep -qP '(\.claude/|session-env/)'; then
         if ! echo "$_BASH_CMD" | grep -qP '/mnt/[c-z]/'; then
           # [사이클206 분기 A 정밀화] 글자 언급만으로 허용하지 않는다 — 쓰기 대상이 허용 영역 안이고 실행 수단이 없을 때만(_wg_a_ok).
@@ -5848,11 +6197,168 @@ case "$TOOL_NAME" in
     ;;
 esac
 
+# [MONITOR-STREAM 2026-11-14] 읽기 전용 로그 스트림 1단 파이프 허용 — Monitor 본래 용도(tail -f 로그 | grep --line-buffered 패턴)
+#   허용 모양: 명령 하나, 또는 '원천 | grep' 1단 파이프. 원천은 tail·journalctl·grep, 둘째 구간은 grep 만.
+#   허용 옵션(목록 밖 옵션은 거부):
+#     tail       -f -F -q -v --follow[=name|descriptor] --retry --quiet --silent --verbose -n N -nN --lines=N  (값 N 은 [+-]숫자만, 피연산자=파일)
+#     journalctl -f --follow --no-pager -b -k --dmesg --user --system -q --quiet -r --reverse -x --catalog
+#                -u|--unit -n|--lines -o|--output -p|--priority -t|--identifier -S|--since -U|--until (값 1단어를 옵션별 규칙으로 검사, 긴 이름은 --unit=값 꼴도, 짧은 -nN 꼴도)  (피연산자 거부)
+#     grep       --line-buffered -E -F -G -i -v -w -x -n -o -h -H -c -q -s(묶음 포함) --color=never -e|--regexp PAT  (피연산자=패턴·파일)
+#   거부: < > $ 백틱 ( ) { } ; & 역슬래시 줄바꿈 문자(리다이렉트·치환·전개·서브셸·사슬·백그라운드),
+#         따옴표 밖 파이프 2개 이상, 빈 구간, 닫히지 않은 따옴표, 머리 명령 단어에 따옴표('tail' -f), 따옴표 붙은 -옵션 단어,
+#         경로·변수 접두 명령(/usr/bin/tail, FOO=1 tail). 단어는 따옴표를 인식해 나눈다('tail -f' 는 한 단어 → 거짓).
+#         따옴표 안의 | 는 단어 안에 보존해 패턴으로 본다(grep -e 'a|b' 허용). 따옴표 안에서도 < > $ 백틱 ( ) { } ; & 역슬래시는 거부한다.
+#   근거: 허용 명령·옵션은 파일을 쓰지도 다른 명령을 실행하지도 못한다. 같은 일은 지금도 mcp__oio__bash_exec 로 할 수 있다.
+#   참이면 P1 구간만 건너뛴다(F1·P1-A·P1-B·P1-Z). P1 뒤의 다른 가드는 그대로 돈다. 판정이 불확실하면 거부해 종전 P1 로 간다.
+#   한계: hook 은 Monitor 와 Bash 를 tool_name 으로 구별하지 못한다(추정 — 둘 다 "Bash" 로 들어온다). 그래서 Bash 에도 똑같이 적용된다.
+#         settings.json permissions.deny 의 Bash(tail:*)·Bash(grep:*) 는 hook 과 별개 층이라 이 패치로 풀리지 않는다.
+_p1s_opt() {
+  # $1=명령 $2=옵션 단어. rc 0=값 없는 허용 옵션, 10=값을 받는 허용 옵션(다음 단어가 값), 1=거부
+  local c="$1" o="$2"
+  case "$c" in
+    tail)
+      case "$o" in
+        -f|-F|-q|-v|--follow|--follow=name|--follow=descriptor|--retry|--quiet|--silent|--verbose) return 0 ;;
+        -n) return 10 ;;
+      esac
+      [[ "$o" =~ ^(-n|--lines=)[+-]?[0-9]+$ ]] && return 0 ;;
+    journalctl)
+      case "$o" in
+        -f|--follow|--no-pager|-b|-k|--dmesg|--user|--system|-q|--quiet|-r|--reverse|-x|--catalog) return 0 ;;
+        -u|--unit|-n|--lines|-o|--output|-p|--priority|-t|--identifier|-S|--since|-U|--until) return 10 ;;
+      esac
+      if [[ "$o" =~ ^(--unit|--lines|--output|--priority|--identifier|--since|--until)=(.+)$ ]]; then
+        _p1s_val journalctl "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" && return 0
+        return 1
+      fi
+      [[ "$o" =~ ^-n[0-9]+$ ]] && return 0 ;;
+    grep)
+      case "$o" in
+        --line-buffered|--color=never|--colour=never|--ignore-case|--invert-match|--word-regexp|--line-number) return 0 ;;
+        --only-matching|--count|--quiet|--silent|--no-messages|--extended-regexp|--fixed-strings) return 0 ;;
+        -e|--regexp) return 10 ;;
+      esac
+      [[ "$o" =~ ^--regexp=.+$ ]] && return 0
+      [[ "$o" =~ ^-[EFGivwxnohHcqs]+$ ]] && return 0 ;;
+  esac
+  return 1
+}
+
+_p1s_val() {
+  # $1=명령 $2=값을 받는 옵션(-n·--lines 등) $3=값. 0=값 허용(값 위장 거부). 값 검사 규칙은 옵션마다 다르다
+  local c="$1" o="$2" v="$3" re_t
+  case "$c" in
+    tail) [[ "$v" =~ ^[+-]?[0-9]+$ ]] ;;
+    journalctl)
+      case "$o" in
+        -n|--lines) [[ "$v" =~ ^([0-9]+|all)$ ]] ;;
+        -u|--unit|-t|--identifier) [[ "$v" =~ ^[A-Za-z0-9_.@:+][A-Za-z0-9_.@:+-]*$ ]] ;;
+        -o|--output) [[ "$v" =~ ^[a-z][a-z0-9-]*$ ]] ;;
+        -p|--priority) [[ "$v" =~ ^[a-z0-9]+(\.\.[a-z0-9]+)?$ ]] ;;
+        -S|--since|-U|--until) re_t='^[A-Za-z0-9_:+.][A-Za-z0-9_:+. -]*$'; [[ "$v" =~ $re_t ]] ;;
+        *) return 1 ;;
+      esac ;;
+    grep) [[ -n "$v" ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+_p1s_seg() {
+  # $1=허용 머리 명령 정규식. 단어는 전역 _P1S_W(따옴표를 푼 단어)·_P1S_Q(그 단어에 따옴표가 있었으면 1). 0=허용
+  local head_re="$1" c a r need=0 i nopt="" has_e=0 pat_seen=0
+  [[ ${#_P1S_W[@]} -ge 1 ]] || return 1
+  [[ "${_P1S_Q[0]}" == 0 ]] || return 1
+  c="${_P1S_W[0]}"
+  [[ "$c" =~ $head_re ]] || return 1
+  # grep 에 -e·--regexp·--regexp= 가 하나도 없으면 첫 비옵션 단어가 패턴이다(GNU 는 옵션을 앞으로 모으므로 구간 전체를 먼저 훑는다)
+  if [[ "$c" == grep ]]; then
+    for (( i=1; i<${#_P1S_W[@]}; i++ )); do
+      case "${_P1S_W[i]}" in -e|--regexp|--regexp=*) has_e=1 ;; esac
+    done
+  fi
+  for (( i=1; i<${#_P1S_W[@]}; i++ )); do
+    a="${_P1S_W[i]}"
+    # 따옴표 없는 글로브(* ? [)는 셸이 펼쳐 -로 시작하는 파일명이 옵션으로 들어올 수 있다 → / 또는 ./ 로 시작하는 파일 피연산자 단어만 허용(값 자리·journalctl 은 전부 거부)
+    if [[ "${_P1S_G[i]}" == 1 ]]; then
+      [[ "$c" != journalctl && $need == 0 && ( "$a" == /* || "$a" == ./* ) ]] || return 1
+    fi
+    if [[ $need == 1 ]]; then
+      need=0
+      _p1s_val "$c" "$nopt" "$a" || return 1
+      continue
+    fi
+    if [[ "$a" == -* ]]; then
+      [[ "${_P1S_Q[i]}" == 0 ]] || return 1
+      r=0; _p1s_opt "$c" "$a" || r=$?
+      case $r in 0) ;; 10) need=1; nopt="$a" ;; *) return 1 ;; esac
+    else
+      [[ "$c" == journalctl ]] && return 1
+      if [[ "$c" == grep && $has_e == 0 && $pat_seen == 0 ]]; then
+        pat_seen=1
+        [[ "${_P1S_G[i]}" == 1 ]] && return 1
+      fi
+    fi
+  done
+  [[ $need == 0 ]] || return 1
+  return 0
+}
+
+_is_safe_stream() {
+  # 따옴표를 인식해 글자 단위로 단어·구간을 나눈다(셸과 같은 단어 경계). 따옴표 안의 공백·| 는 단어 안에 보존한다.
+  # 따옴표 밖의 | 만 구간 경계로 센다. 머리 명령 단어에 따옴표가 있으면 거짓, 닫히지 않은 따옴표는 거짓(fail-closed).
+  local cmd="$1" ch w="" wq=0 wg=0 inw=0 q="" i n nseg=0
+  local re_bad='[<>$`(){};&\\]'
+  _P1S_W=(); _P1S_Q=(); _P1S_G=()
+  [[ -n "${cmd//[[:space:]]/}" ]] || return 1
+  [[ ${#cmd} -le 2000 ]] || return 1
+  local LC_ALL=C   # 정규식 범위([A-Za-z]·[a-z])를 로캘과 무관하게 ASCII 로 고정한다(호출 함수에도 적용)
+  [[ "$cmd" =~ $re_bad ]] && return 1
+  [[ "$cmd" == *$'\n'* || "$cmd" == *$'\r'* ]] && return 1
+  n=${#cmd}
+  for (( i=0; i<n; i++ )); do
+    ch="${cmd:i:1}"
+    if [[ -n "$q" ]]; then
+      if [[ "$ch" == "$q" ]]; then q=""; else w+="$ch"; fi
+      continue
+    fi
+    case "$ch" in
+      "'"|'"') q="$ch"; inw=1; wq=1 ;;
+      ' '|$'\t')
+        if [[ $inw == 1 ]]; then _P1S_W+=("$w"); _P1S_Q+=("$wq"); _P1S_G+=("$wg"); fi
+        w=""; wq=0; wg=0; inw=0 ;;
+      '|')
+        if [[ $inw == 1 ]]; then _P1S_W+=("$w"); _P1S_Q+=("$wq"); _P1S_G+=("$wg"); fi
+        w=""; wq=0; wg=0; inw=0
+        [[ $nseg -eq 0 ]] || return 1
+        _p1s_seg '^(tail|journalctl|grep)$' || return 1
+        _P1S_W=(); _P1S_Q=(); _P1S_G=(); nseg=1 ;;
+      *) w+="$ch"; inw=1
+         case "$ch" in '*'|'?'|'[') wg=1 ;; esac ;;
+    esac
+  done
+  [[ -z "$q" ]] || return 1
+  if [[ $inw == 1 ]]; then _P1S_W+=("$w"); _P1S_Q+=("$wq"); _P1S_G+=("$wg"); fi
+  if [[ $nseg -eq 0 ]]; then
+    _p1s_seg '^(tail|journalctl|grep)$' || return 1
+  else
+    _p1s_seg '^grep$' || return 1
+  fi
+  return 0
+}
+
+_P1_STREAM_OK=0
+if [[ "$TOOL_NAME" == "Bash" ]]; then
+  # 원문 기준 입력 검사(jq): 문자열이고, 2000 코드포인트 이하이고, 탭을 뺀 제어문자(NUL·개행·0x01~0x1F·0x7F)가 없을 때만 원문을 넘기고 아니면 "" (판정 거짓).
+  # $(…) 가 끝 개행을 지우거나 bash 가 NUL 을 버려 판정 문자열과 실행 문자열이 달라지는 일을 막는다.
+  _P1_STREAM_CMD=$(echo "$INPUT" | jq -r '.tool_input.command as $c | if ($c|type) == "string" and ($c|length) <= 2000 and (($c|test("[\u0000-\u0008\u000a-\u001f\u007f]"))|not) then $c else "" end' 2>/dev/null || echo "")
+  if _is_safe_stream "$_P1_STREAM_CMD"; then _P1_STREAM_OK=1; fi
+fi
+
 # --- P1: Bash 파일시스템 변경 명령 차단 (oio 독점 강제) ---
 # Edit/Write 차단(P0) 직후, UUID 결정 전에 삽입
 # (UUID 무관하게 모든 Bash 파일 변경을 차단)
 
-if [[ "$TOOL_NAME" == "Bash" ]]; then
+if [[ "$TOOL_NAME" == "Bash" && "${_P1_STREAM_OK:-0}" != 1 ]]; then
   BASH_CMD_P1=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null || echo "")
 
   # [TODO-019 2026-11-05] 따옴표 인식 정규화 — _is_whitelisted 의 빌트인 분기·/tmp 리다이렉트 분기 전용.

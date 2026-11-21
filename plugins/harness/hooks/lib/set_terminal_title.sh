@@ -110,7 +110,7 @@ set_terminal_title() {
   local ROLE_PART="" ROLE_VAL=""
   local _LIBDIR="${ROLE_LIB_DIR:-$(dirname "${BASH_SOURCE[0]}")}"
   if [ -n "$_SID" ] && [ -f "$_LIBDIR/role_lib.py" ] && command -v python3 >/dev/null 2>&1; then
-    ROLE_VAL=$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import role_lib; v = role_lib.read_role_raw(sys.argv[2]) or ""; print("" if v.split(":", 1)[0].split("#", 1)[0] == "all" else v)' "$_LIBDIR" "$_SID" 2>/dev/null | head -n 1)
+    ROLE_VAL=$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import role_lib; v = role_lib.read_role_raw(sys.argv[2]) or ""; print(role_lib.name_of(v) if v.split(":", 1)[0].split("#", 1)[0] == "all" else v)' "$_LIBDIR" "$_SID" 2>/dev/null | head -n 1)
     # 옛 자동 번호(#1)는 표시에서 뺀다(statusline.get_session_role 과 동일)
     case "$ROLE_VAL" in *"#"[0-9]*) [[ "${ROLE_VAL#*#}" =~ ^[0-9]+$ ]] && ROLE_VAL="${ROLE_VAL%%#*}" ;; esac
     [ -n "$ROLE_VAL" ] && ROLE_PART=" 🎭${ROLE_VAL}"

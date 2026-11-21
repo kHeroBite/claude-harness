@@ -49,7 +49,7 @@ ok와 파이프라인 구조가 100% 동일하다. 유일한 차이는 **auto �
     session_state 도구 사용 시에는 uuid만 넘기면 되므로 경로 문제가 없다.
   정리: ofinish 종료 시 삭제 (다음 파이프라인에 자율모드 누출 방지)
   주의: |
-    status 축(ABORT|PAUSE|ROOF, 구 RALPH 도 인식 — ROOF-COMPAT)에 등재하지 않는다.
+    status 축(ABORT|PAUSE|ROOF)에 등재하지 않는다.
     state_machine.sh의 _STATUS_VALID_TOKENS 화이트리스트에 없는 토큰은
     status_add가 "invalid token"으로 return 1 하여 조용히 실패한다.
     별도 파일 축으로 두면 공유 제어면(state_machine.sh) 수정이 불필요하다.
@@ -114,12 +114,10 @@ oroof_active_세팅 (Phase 0 Step 2~3과 동일 — auto 플래그 기록과 동
      )
   3. status 축에 ROOF 등록 (재사용 — 신규 토큰 생성 절대 금지):
      bash -c 'source ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/state_machine.sh; status_add "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/status" ROOF'
-     이유: state_machine.sh의 _STATUS_VALID_TOKENS는 "ABORT PAUSE RALPH ROOF" 4토큰이다.
+     이유: state_machine.sh의 _STATUS_VALID_TOKENS는 "ABORT PAUSE ROOF" 3토큰이다.
            미등록 토큰은 status_add가 조용히 return 1로 거부한다. oto는 기존 토큰을 재사용하여
            ofinish Step 8의 기존 gate 로직을 그대로 탄다.
-     ROOF-COMPAT(deprecation window 1주기): 생성값은 ROOF/oroof_active 이고, 검사(status_has·존재 판정)는
-           구 RALPH/oralph_active(.json) 도 인식한다. 구 이름 플래그 파일이 있으면 roof_flag_path 가
-           돌려주는 파일을 그대로 갱신하며 RALPH→ROOF 재기록(정규화)은 하지 않는다.
+     생성·검사 모두 ROOF/oroof_active(.json) 만 쓴다. 플래그 파일 경로는 roof_flag_path 가 돌려주는 파일을 갱신한다.
 
 goal_json_병합 (oroof Phase 2 Step 1.5와 동일 알고리즘):
   전제: oto는 1_5_목표계약_세팅에서 goal.json을 locked=true로 직접 생성하므로
@@ -139,7 +137,7 @@ goal_json_병합 (oroof Phase 2 Step 1.5와 동일 알고리즘):
   ofinish Step 8이 "⏳ [oroof] ... → oroof Phase 2 즉시 수행"을 출력하면,
   이는 oto 자신의 반복 검증 신호다. oto는 즉시 아래 절차를 메인이 직접 수행한다
   (oroof/SKILL.md "Phase 2: oroof 내장 검증 루프" 절차와 100% 동일):
-    1. oroof_active 로드(roof_flag_path 로 찾은 파일 — 구 oralph_active(.json) 도 인식, ROOF-COMPAT) → criteria_detail 항목별 pass/fail 판정
+    1. oroof_active 로드(roof_flag_path 로 찾은 파일) → criteria_detail 항목별 pass/fail 판정
        (goal.json locked=true 시 goal_json_soft_병합에서 추가된 acceptance 항목 포함)
     2. 모두 pass(잔업 0) → 최종 종료. 순서 고정(M4): ① state=IDLE 먼저 → ② oroof_active 삭제 →
        ③ status_remove ROOF → ④ auto 삭제 → ⑤ oto_chain_root 삭제 → 완료 배너.
@@ -151,8 +149,8 @@ goal_json_병합 (oroof Phase 2 Step 1.5와 동일 알고리즘):
        실패 항목 기반 재진입 프롬프트 구성 → Skill('ok_pipeline') 재호출 또는 odev 재spawn
        (재시도 사유·수정 방향도 oto가 스스로 판단 — 질문 금지, 자율 결정 원칙 적용)
     4. max_iterations 도달(또는 EARLY_TERM)인데 fail이 남음 → max_iterations 는 종료 사유가 아니다.
-       "잔업 이월과 자동 이어받기" 절로 이월한다(A1~A5, 체인 사이클 상한 미만일 때).
-       EARLY_TERM·cycle_cap·no_progress 에 해당할 때만 oto_incomplete.json 작성 → state=IDLE →
+       "잔업 이월과 자동 이어받기" 절로 이월한다(A1~A5, 이월 횟수 종료 상한 없음 — 잔여 0 까지 반복).
+       EARLY_TERM·blocked_after_retries·runaway 에 해당할 때만 oto_incomplete.json 작성 → state=IDLE →
        oroof_active 삭제 → status_remove ROOF (M4 순서) → "상한·EARLY_TERM 미완료 보고" 절차로 종료
        (상한 전에는 "모두 fail"이어도 3으로 돌아가 루프를 계속 돈다)
     ※ 루프 도중 새로 찾은 결함·필요 기능은 "자율 발견 처리" 절로 goal.json에 덧붙여 같은 루프에서 처리한다.
@@ -172,6 +170,17 @@ status_토큰_재사용_고지:
   이 특성은 기존 oroof도 동일하게 가지고 있는 것이며 oto가 만드는 신규 버그가 아니다.
   EARLY_TERM이 먼저 발동하면 oto는 이를 "미완료"가 아니라 "강제중단"으로 사용자에게
   다르게 보고해야 한다(정보 정직성 원칙).
+  체인 축(2026-11-12 무상한 체인): 이월 사이클 수는 consumed_carryover 파일 수로만 센다.
+  이 수에는 종료 상한이 없고(구 규칙 OTO_CYCLE_MAX 5 폐지), 폭주 안전망 OTO_CYCLE_HARD_MAX(기본 30)만 있다.
+  ofinish_recurse_count(상한3)는 이 체인 축과 섞이지 않는다. 근거는 다음과 같다(실측, 문서·코드 읽기).
+    - ofinish_recurse_count 는 ofinish Step 8 에서 ofinish 가 끝날 때마다 지워진다(ROOF 분기·일반 종료 모두).
+      그래서 사이클과 batch 를 넘어 누적되지 않는다.
+    - phase batch 정상 경로는 ok_pipeline 4.5단계 Auto-Loop 이며 이 카운터를 쓰지 않는다.
+      3회 상한은 4.5단계가 작동하지 않았을 때의 Step 3 백업 경로(ofinish 안 중첩 재귀)에만 걸린다.
+    - carryover 는 ofinish 가 소비하지 않으므로 Step 3.5 상한과도 무관하다.
+    - 백업 경로가 RECURSE_EXCEEDED 로 멈춰 잔여 batch 가 남으면 Stop_oto_residual_guard R2 가
+      세션의 ${SD}/current_phase_batch 외부 파일을 먼저 읽고(없으면 phase_batches.json 필드로 폴백)
+      턴 종료를 막아 다음 batch 로 잇는다.
 ```
 
 ## 완주 불가 항목 처리 (이탈 금지 — 2026-08-24 신설)
@@ -228,7 +237,9 @@ blocked_승격_금지 (자기기만 차단):
   물리 근거: locked=true 상태에서 write_guard.sh F-GOAL-1이 goal.json 수정을 block한다.
   덧붙이기(goal_append) 예외는 새 항목을 open으로만 넣게 한다. 기존 항목을 blocked로 바꾸는 길은 없다.
   "해보니 안 되더라"는 blocked 사유가 아니라 fail이며 루프가 다시 돈다.
-  진짜로 불가능하면 max_iterations 소진 후 잔업 이월로 이어지고, 체인 상한·진전 없음에 닿으면 미완료 보고로 끝난다. 그것이 정직한 경로다.
+  진짜로 불가능하면 max_iterations 소진 후 잔업 이월로 이어지고, 같은 잔여면 수단을 바꿔 재시도한다(strategy_change).
+  수단을 2회 이상 바꿨는데도 blocked enum 원인으로 남을 때만 체인 종료 시점에 blocked_after_retries 로 보고한다. 그것이 정직한 경로다.
+  이 경로는 루프 도중 open → blocked 승격이 아니다(goal.json 은 그대로 두고 oto_incomplete.json 에만 적는다).
   → 작업 시작 전, 회피 동기가 생기기 전에 판정을 확정시키는 것이 이 제약의 목적이다.
 
 미완료_잔여_시_필수_행동 (조용한 종료 금지 — hook이 물리 차단):
@@ -237,7 +248,8 @@ blocked_승격_금지 (자기기만 차단):
   "잔업 이월과 자동 이어받기" 절을 따른다.
   선택지는 셋이다 — 이번 사이클에 완주하거나, 유효한 carryover(handoff_kind:"carryover")로
   잔여 id를 이월해 곧바로 다음 사이클을 착수하거나, 애초에 blocked로 등록했거나.
-  상한(early_term·cycle_cap·no_progress)에 닿았을 때만 oto_incomplete.json으로 정직하게 보고한다.
+  early_term·blocked_after_retries·runaway 에 해당할 때만 oto_incomplete.json으로 정직하게 보고한다.
+  (구 규칙의 cycle_cap·no_progress 종료는 폐지했다.)
   조용한 종료(이월 기록 없는 잔여 종료)는 없다.
   F-OTO-2(PreToolUse_oto_completion_guard.sh)는 잔여가 있는데 유효한 carryover·oto_incomplete가
   없으면 IDLE 전이를 막는다.
@@ -253,6 +265,12 @@ blocked_carryover (blocked 항목만 인계 — handoff_kind:"blocked_only"):
        {"id":"A8", "desc":"...", "blocked_reason":"타세션_프로세스_재시작_필요",
         "blocked_evidence":"...", "user_action":"사용자가 할 조치 1줄",
         "prereq_done":["A6 ... ✅","A7 ... ✅"]}]}
+  선택 필드 (원소마다 추가 가능 — 없어도 유효): action_where(조치할 장소·머신·창), action_command(정확한 명령 또는 '명령 없음: <조작 순서>'),
+    verify_how(조치 뒤 확인 방법), if_skipped(안 하면 생기는 일), related_paths(관련 파일 절대경로 목록).
+    desc·user_action 에 내부 코드명(TODO-NN·F-XXX·ADR-NN 등)을 쓰면 괄호로 풀어 쓴다. 예 `TODO-060(격리 프로필 로그인 재측정)`.
+  사후 질문 연계: ofinish Step 8.5 가 `post_ask.py import-next-action` 으로 이 원소들을 user_action 질문으로 옮긴다.
+    선택 필드가 부족하거나 코드명이 풀리지 않은 원소는 보강 필요 목록(NEEDS)으로 나오며, 메인이 `post_ask.py add` 로 채워 등록한다.
+    F-OTO-9 는 원소 필드를 검사하지 않으므로 선택 필드를 추가해도 막히지 않는다.
   조건: handoff_kind는 반드시 "blocked_only"다. blocked_ids는 goal.json의
         status:"blocked"·"blocked_by" 항목 id만 담는다. open 항목 id를 넣으면 인계가 아니라 이탈이다.
   물리 강제 (F-OTO-9): auto=ON 세션의 next_action.json이 이 조건을 어기면 두 곳에서 막힌다.
@@ -271,7 +289,7 @@ blocked_carryover (blocked 항목만 인계 — handoff_kind:"blocked_only"):
   goal.json          정본. 판정·게이트가 읽는 유일한 출처. locked=true 물리 보호를 받는다.
                      같은 사이클에 찾은 항목은 덧붙이기(goal_append)로만 넣는다.
   next_action.json   이어받기 기록. handoff_kind:"blocked_only"(blocked 항목) 또는 "carryover"(open 잔여 이월).
-  oto_incomplete.json 상한(early_term·cycle_cap·no_progress) 미완료 보고. 정직한 종료 기록이다.
+  oto_incomplete.json early_term·blocked_after_retries·runaway 미완료·강제중단 보고. 정직한 종료 기록이다.
   ofinish 최종 배너   사용자 보고. 파일은 사용자가 보지 않는다.
   ⛔ observations.md는 부적합 — 세션 스코프이며 인계 채널이 아니다(파일 자체가 명시).
 
@@ -385,7 +403,9 @@ blocked_carryover (blocked 항목만 인계 — handoff_kind:"blocked_only"):
 carryover_스키마 (next_action.json):
   {"slash_command":"/oto", "task_description":"잔여 A3·A5 이어서 완주", "reason":"이월 사유 1줄",
    "created_at":"ISO", "handoff_kind":"carryover", "chain_root":"G-xxxxxxxx",
-   "carry_ids":["A3","A5"], "carry_detail":[{"id":"A3","desc":"...","why":"..."}]}
+   "carry_ids":["A3","A5"], "carry_detail":[{"id":"A3","desc":"...","why":"..."}],
+   "strategy_change":[{"id":"A3","new_approach":"..."},{"id":"A5","new_approach":"..."}]}
+  strategy_change 는 진전이 없을 때(R_now ⊇ R_prev) 필수다("무상한_반복과_수단_변경" 3번). 진전이 있으면 생략할 수 있다.
   조건:
     - slash_command 는 반드시 "/oto" 다(/ok 등으로 대체하면 auto 가 정리되어 일반 모드로 강등된다).
     - carry_ids 는 현 goal.json 의 status:"open" 항목 id만 담는다. FAIL·판정불가 잔여 id 를 전부 포함해야 한다.
@@ -418,25 +438,56 @@ carryover_스키마 (next_action.json):
   B3. carry_ids 항목(원 goal 의 desc·auto_script)을 시드로 새 goal.json 을 생성한다(locked=true).
   B4. oroof_active current_iteration=0 으로 재설정, ROOF 유지, auto 유지, ${SD}/oto_chain_root 에 chain_root 를 기록한다.
 
-상한과_진전없음:
-  체인 사이클 상한 OTO_CYCLE_MAX 기본 5(같은 chain_root 의 consumed_carryover 파일 수 기준).
-  상한에 닿았거나(cycle_cap), 같은 체인 최근 소비 2건의 carry_ids 집합이 현재 잔여 집합과 같으면(no_progress)
-  더는 이월하지 않고 oto_incomplete.json 으로 정직하게 보고한다.
-  cycle_cap 도달 시 순서 고정: ① next_action.json(carryover) 삭제 → ② oto_incomplete.json(reason=cycle_cap) 작성 → ③ IDLE.
-  ABORT·PAUSE·사용자 중단은 항상 우선한다(자동 착수하지 않는다).
+무상한_반복과_수단_변경 (2026-11-12 사용자 지시 — 잔여 0 까지 자율주행):
+  사용자 원문: "잔여작업없이 잔여사이클없이 마무리하도록 하고 만약 남아있으면 다음 사이클을 자동으로
+  반복 실행해서 없을때까지 자율주행하도록"
+  1. 체인 상한 종료 폐지: carryover 는 소비 수(같은 chain_root 의 consumed_carryover 파일 수)와 무관하게 통과한다.
+     구 규칙의 OTO_CYCLE_MAX 5 종료와 oto_incomplete reason=cycle_cap 은 폐지했고 더는 허용하지 않는다.
+  2. 진전 판정: 직전 소비 carryover 의 carry_ids 를 R_prev, 지금 잔여를 R_now 라 한다.
+     R_prev 에 있던 id 가 하나라도 빠졌으면 진전이다.
+  3. strategy_change (진전이 없으면 수단 변경 필수): R_now ⊇ R_prev 이면 carryover 에
+     "strategy_change":[{"id":"A3","new_approach":"이번에 바꿀 수단 1줄"}] 배열이 있어야 한다.
+     잔여 id 마다 1개다. new_approach 는 비어 있으면 안 되고, 같은 체인 이전 소비 기록에 적힌
+     같은 id 의 approach 와 글자가 같으면 안 된다(이전과 글자 다름).
+     즉 같은 잔여 반복은 종료 사유가 아니라 수단을 바꿔 재시도하라는 신호다.
+     구 규칙의 no_progress 종료(최근 소비 2건 carry_ids == 현재 잔여 → 종료)는 폐지했다.
+  4. blocked_after_retries (진짜 진전 불가): 같은 id 가 서로 다른 strategy_change 를 2회 이상 거쳤는데도 남았고,
+     그 원인이 blocked enum("완주 불가 항목 처리" 절 B1 열거값, 전파 전용 선행_blocked_항목_의존 제외)에 해당할 때만
+     oto_incomplete reason="blocked_after_retries" 로 끝낸다. 항목별 blocked_reason(enum)·blocked_evidence(실측)·
+     user_action 을 적는다. 수단 변경 1회 이하이거나 enum 밖 사유면 허용하지 않는다(carryover 로 계속 반복).
+     이 경로는 자동 반복하지 않고 사용자 조치로 보고한다.
+  5. runaway (폭주 안전망): 같은 chain_root 의 consumed_carryover 수가 OTO_CYCLE_HARD_MAX(기본 30) 이상이면
+     oto_incomplete reason="runaway" 로 강제중단을 허용한다. 미완료가 아니라 강제중단으로 보고한다.
+     정상 운전에서 닿지 않는 마지막 방어선이며, 30 미만에서 runaway 를 쓰면 차단된다.
+  6. ABORT·PAUSE·사용자 Ctrl+C·EARLY_TERM(reroute_count ≥ 20)·주간 한도 게이트 질문은 항상 우선한다(자동 착수하지 않는다).
+     blocked_only 인계만 남으면 autoloop 을 발동시키지 않는 분기도 그대로다.
+  7. Stop 탈출 기준: Stop_oto_residual_guard 의 같은 서명 탈출 기준은 OTO_STOP_ESCAPE_MAX(기본 6)다.
+     같은 서명을 6회 차단하고 7번째 호출에서 탈출하며 evidence/oto_residual_escape.log 에 1줄 남긴다.
+     구 규칙의 2회 차단 후 3회차 탈출은 폐지했다.
+  carryover 소비 기록(logs/consumed_carryover_*.json)은 strategy_change 를 그대로 보존하므로
+  다음 사이클의 글자 비교 근거가 된다. 기록을 지우거나 고치지 않는다.
 
 그대로_두는_장치:
   ofinish autoloop 3회 상한(ofinish_recurse_count)·같은 작업 반복 감지는 blocked_only 인계와
   phase batch(phase_batches.json) 자동 진행에 그대로 적용된다.
+  이 3회 상한은 체인 축과 무관하다. ofinish_recurse_count 는 매 ofinish Step 8 에서 초기화되고,
+  ok_pipeline 4.5단계 Auto-Loop(정상 경로)는 이 카운터를 쓰지 않으며, Step 3 백업 경로의 중첩 재귀에만 걸린다
+  ("카운터_상호작용_경고" 참조). 그래서 무상한 체인으로 바꿔도 고치지 않는다.
   잔여 phase batch 도 잔업이다(F-OTO-10: current_phase_batch < total_batches 면 IDLE 차단).
+  Stop R2 는 잔여 batch 판독 때 ${SD}/current_phase_batch 외부 파일을 먼저 읽고 없을 때만 json 필드로 폴백한다
+  (스키마상 current 는 외부 파일에만 있다 — json 필드만 읽으면 실운전에서 잔여 batch 를 놓친다).
 
 물리_강제:
-  F-OTO-2 (완주 가드): auto=ON에서 open FAIL·판정불가가 남으면 유효한 carryover(carry_ids ⊇ 잔여 id, 상한 미만)
-           또는 유효한 oto_incomplete(early_term·cycle_cap·no_progress)가 없는 한 IDLE 전이를 막는다.
+  F-OTO-2 (완주 가드): auto=ON에서 open FAIL·판정불가가 남으면 유효한 carryover(carry_ids ⊇ 잔여 id,
+           진전이 없으면 유효한 strategy_change 포함) 또는 유효한 oto_incomplete
+           (early_term·blocked_after_retries·runaway)가 없는 한 IDLE 전이를 막는다.
+           구 종료 사유 cycle_cap·no_progress 는 허용하지 않는다(폐지).
   F-OTO-9 (write_guard + 완주 가드): auto=ON 세션의 next_action.json 이 blocked_only 도 carryover 도 아니면
            쓰기와 IDLE 전이를 모두 막는다. 잔여 0 인데 carryover 가 있으면 이월할 잔여가 없으므로 막는다.
   Stop_oto_residual_guard (Stop hook): state=IDLE 이고 미소비 carryover 또는 잔여 phase batch 가 있으면
-           턴 종료를 차단해 즉시 다음 사이클을 착수시킨다. 같은 서명 연속 2회 차단 후 3회차는 탈출시킨다(무한 차단 금지).
+           턴 종료를 차단해 즉시 다음 사이클을 착수시킨다. 같은 서명을 OTO_STOP_ESCAPE_MAX(기본 6)회 차단한 뒤
+           다음 호출에서 탈출시키고 evidence/oto_residual_escape.log 에 남긴다(무한 차단 금지).
+           status 에 ABORT·PAUSE 가 있으면 차단하지 않는다.
            한계: 턴 종료를 막을 뿐 메인이 실제로 /oto 를 호출하는지는 판정하지 못한다.
 ```
 
@@ -448,34 +499,41 @@ carryover_스키마 (next_action.json):
   그 밖의 경우에는 루프를 계속 돌거나 carryover 로 이월한다.
   max_iterations 는 더 이상 종료 사유가 아니다(검증 루프 상한에 닿으면 carryover 로 이월).
   reason 표:
-    early_term  역라우팅 상한 EARLY_TERM(reroute_count ≥ 20)으로 강제중단됐다.
-    cycle_cap   같은 chain_root 의 consumed_carryover 수가 OTO_CYCLE_MAX(기본 5) 이상이다.
-    no_progress 같은 체인 최근 소비 2건의 carry_ids 집합이 현재 잔여 id 집합과 같다(진전 없음).
+    early_term             역라우팅 상한 EARLY_TERM(reroute_count ≥ 20)으로 강제중단됐다.
+    blocked_after_retries  남은 id 마다 서로 다른 strategy_change 를 2회 이상 거쳤고, 원인이 blocked enum 이다.
+    runaway                같은 chain_root 의 consumed_carryover 수가 OTO_CYCLE_HARD_MAX(기본 30) 이상이다(폭주 강제중단).
+  구 규칙의 cycle_cap(소비 수 5)·no_progress(최근 소비 2건 == 현재 잔여)는 폐지했고 허용하지 않는다.
 
 경로: ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/oto_incomplete.json
 형식:
   {"fail_ids":["F1","U1"],
-   "reason":"cycle_cap",
+   "reason":"blocked_after_retries",
    "iteration":5,
    "max_iterations":5,
-   "detail":"항목별 남은 원인 1줄씩 — 판정불가는 FAIL과 구분해 '판정불가'로 표기"}
+   "detail":"항목별 남은 원인 1줄씩 — 판정불가는 FAIL과 구분해 '판정불가'로 표기",
+   "blocked_items":[{"id":"F1","blocked_reason":"사용자만_아는_값_필요",
+                     "blocked_evidence":"실측 근거","user_action":"사용자가 할 조치 1줄"}]}
+  blocked_items 는 reason=blocked_after_retries 일 때 필수다(fail_ids 의 id 마다 1개).
 
 가드_통과_조건 (F-OTO-2):
   - fail_ids가 현재 open FAIL·판정불가 id를 모두 포함한다(빠뜨리면 차단).
   - reason="early_term"이면 reroute_count ≥ 20이다.
-  - reason="cycle_cap"이면 같은 chain_root 의 consumed_carryover 수 ≥ 상한이다.
-  - reason="no_progress"이면 같은 체인 최근 소비 2건의 carry_ids 집합 == 현재 잔여 집합이다.
-  - 상한에 닿지 않았는데 쓰면 차단된다. 루프를 계속 돌거나 carryover 로 이월해야 한다.
+  - reason="blocked_after_retries"이면 fail_ids 의 id 마다 같은 체인 consumed_carryover 기록에
+    서로 다른 new_approach 가 2개 이상 있고, blocked_reason 이 blocked enum 안이다.
+    이력 1회 이하·enum 밖이면 차단한다.
+  - reason="runaway"이면 같은 chain_root 의 consumed_carryover 수 ≥ OTO_CYCLE_HARD_MAX 다(29건이면 차단).
+  - 그 밖의 reason(구 규칙 종료 사유 포함)은 허용하지 않는다. 루프를 계속 돌거나 carryover 로 이월해야 한다.
 
 순서:
-  oto_incomplete.json을 먼저 쓰고 IDLE 전이를 한다(cycle_cap 은 carryover 삭제 → oto_incomplete 작성 → IDLE).
+  oto_incomplete.json을 먼저 쓰고 IDLE 전이를 한다(blocked_after_retries·runaway 는 carryover 삭제 → oto_incomplete 작성 → IDLE).
   IDLE 전이 후에 oroof_active 삭제 → status_remove ROOF → auto 삭제 → oto_chain_root 삭제 순으로 정리한다(M4).
   oroof_active는 IDLE 전이 가드가 읽으므로 IDLE 전이 전에 지우지 않는다.
 
 보고 (질문 아님):
-  배너: "⚠️ [oto] 미완료 — {체인 상한 도달(cycle_cap) | 진전 없음(no_progress) | 강제중단(EARLY_TERM)}"
-  필수: 남은 id 목록, 항목별 원인, 사유(reason), 이월 사이클 수.
-  EARLY_TERM은 "미완료"가 아니라 "강제중단"으로 구분해 보고한다(정보 정직성 원칙).
+  배너: "⚠️ [oto] 미완료 — {수단 변경 후에도 불가(blocked_after_retries) | 강제중단(EARLY_TERM) | 강제중단(runaway)}"
+  필수: 남은 id 목록, 항목별 원인, 사유(reason), 이월 사이클 수, 거친 strategy_change 목록.
+  blocked_after_retries 는 항목마다 blocked_reason·blocked_evidence·user_action 을 "완주 불가 항목 처리" 절 보고 어법으로 적는다.
+  EARLY_TERM·runaway 는 "미완료"가 아니라 "강제중단"으로 구분해 보고한다(정보 정직성 원칙).
   사실과 원인만 보고한다.
 
 한계 (R5 — 정직 고지):
@@ -597,8 +655,8 @@ max_iterations_도달_시_처리 (자율 원칙과 일치):
   oroof_active.max_iterations(5) 도달로 검증 루프가 끝나도 oto는 사용자에게 묻지 않는다.
   open 항목에 fail이 남아 있으면 종료하지 않고 carryover 로 이월해 곧바로 다음 사이클을 착수한다
   ("잔업 이월과 자동 이어받기" 절 A1~A5).
-  ⚠️ 체인 상한(cycle_cap)·진전 없음(no_progress)·EARLY_TERM 에 닿았을 때만 oto_incomplete.json 으로
-     미완료를 보고하고 마무리한다("상한·EARLY_TERM 미완료 보고" 절). 유효한 carryover 도 oto_incomplete 도
+  ⚠️ EARLY_TERM·blocked_after_retries·runaway 에 해당할 때만 oto_incomplete.json 으로
+     미완료·강제중단을 보고하고 마무리한다("상한·EARLY_TERM 미완료 보고" 절). 구 규칙의 cycle_cap·no_progress 종료는 폐지했다. 유효한 carryover 도 oto_incomplete 도
      없으면 F-OTO-2가 IDLE 전이를 차단한다. max_iterations 도달은 "조용히 끝내도 된다"는 뜻이 아니라
      "이 사이클의 루프를 그만 돌고 이월한다"는 뜻이다.
 
@@ -667,7 +725,7 @@ autoloop: |
   auto=ON 세션의 next_action.json(blocked_only 또는 carryover)은 ofinish 가 소비하지 않는다.
   carryover 는 다음 /oto 진입부(0_잔업_이어받기 B1)가 소비한다.
   open 잔여 FAIL·판정불가는 oto 검증 루프에서 처리하고, 남으면 carryover 로 이월하며,
-  상한에 닿았을 때만 oto_incomplete.json 으로 보고한다("잔업 이월과 자동 이어받기" 절).
+  early_term·blocked_after_retries·runaway 일 때만 oto_incomplete.json 으로 보고한다("잔업 이월과 자동 이어받기" 절).
   next_action 을 쓸 때 slash_command는 반드시 "/oto"를 쓴다 (whitelist 등재 완료).
   ⚠️ /ok 등으로 대체 금지: auto 플래그가 정리되어 다음 사이클이 일반 모드로 강등된다.
   ⚠️ blocked_only 인계만 남은 경우(open 잔여 fail 0건) autoloop을 발동시키지 않는다
@@ -818,7 +876,7 @@ oto_직접_실행 (D9): |
   oto 가 auto_script 를 직접 돌릴 때도 공용 CLI 를 쓰고 rc≠0 은 전부 미통과로 본다.
   판정불가(UNDET)도 FAIL 과 똑같이 미통과이며 잔여로 센다(carry_ids 에 포함해야 이월 통과).
   같은 사이클에서 판정 스크립트·lib 를 복원해 루프를 다시 돌고, 그래도 남으면 carryover 로 이월한다.
-  체인 상한·진전 없음·EARLY_TERM 에 닿으면 oto_incomplete.json 의 fail_ids 에 넣고, detail 에 FAIL 과 구분해
+  EARLY_TERM·blocked_after_retries·runaway 로 끝낼 때는 oto_incomplete.json 의 fail_ids 에 넣고, detail 에 FAIL 과 구분해
   "판정불가" 로 표기한다.
 ```
 

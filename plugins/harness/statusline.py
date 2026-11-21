@@ -404,7 +404,21 @@ def get_pipeline_info(session_id=None):
 
     return None, None, "IDLE", None
 
-def color_pipeline_display(entry_tier, tier, state, status=None, is_team_agent=False):
+def get_phase_step(session_id=None):
+    """세션 phase_step 파일 값(analyze|plan|design|build|unit)을 읽는다. 부재·빈 값·비정상 값은 None."""
+    if not session_id:
+        return None
+    for base in (os.path.expanduser('~/.claude/session-env'), os.path.join(claude_config_dir(), 'session-env')):
+        try:
+            with open(os.path.join(base, session_id, 'phase_step'), 'r') as f:
+                v = f.read().strip().lower()
+            if v in ('analyze', 'plan', 'design', 'build', 'unit'):
+                return v
+        except Exception:
+            pass
+    return None
+
+def color_pipeline_display(entry_tier, tier, state, status=None, is_team_agent=False, phase_step=None):
     """파이프라인 상태 표시.
 
     출력 형식 (§4.3):
@@ -457,6 +471,8 @@ def color_pipeline_display(entry_tier, tier, state, status=None, is_team_agent=F
     # tier/state 기본 문자열 (공백 구분, lowercase)
     tier_lower = tier.lower() if tier else None
     state_lower = state.lower()
+    if phase_step:
+        state_lower = f'{state_lower}:{phase_step}'
 
     # status 문자열 구성
     status_str = None
@@ -1348,7 +1364,7 @@ session_id = data.get('session_id', '')
 pipeline_entry_tier, pipeline_tier, pipeline_state, pipeline_status = get_pipeline_info(session_id)
 # 팀에이전트 식별: stdin JSON에 agent/agent_type 키 존재 여부 (PIPELINE_UUID env는 미전파됨)
 is_team_agent = bool(data.get('agent') or data.get('agent_type'))
-pipeline_str = color_pipeline_display(pipeline_entry_tier, pipeline_tier, pipeline_state, pipeline_status, is_team_agent)
+pipeline_str = color_pipeline_display(pipeline_entry_tier, pipeline_tier, pipeline_state, pipeline_status, is_team_agent, get_phase_step(session_id))
 
 # 컨텍스트 사용률 기록 (UserPromptSubmit_ctx_notify.sh 가 읽음) — 메인 세션만, 모든 예외 삼킴
 def write_ctx_used_pct(session_id, ctx, is_team_agent):
@@ -1387,8 +1403,9 @@ write_ctx_used_pct(session_id, ctx, is_team_agent)
 save_state(prev_state)
 
 # ── 세션 롤 배지 ────────────────────────────────────
-def get_session_role(session_id):
-    """세션 롤 값('<id>[:영역][#에이전트명]')을 돌려준다. all·미지정·정의 밖 id·예외는 빈 문자열(배지 생략)."""
+def get_session_role(session_id, all_name=False):
+    """세션 롤 값('<id>[:영역][#에이전트명]')을 돌려준다. all·미지정·정의 밖 id·예외는 빈 문자열(배지 생략).
+    all_name=True(창 제목 전용)이면 all#이름 은 이름만 돌려준다. statusline 배지는 기본값으로 불러 all 을 계속 생략한다."""
     try:
         if not session_id:
             return ''
@@ -1405,8 +1422,10 @@ def get_session_role(session_id):
                     _mod = _ilu.module_from_spec(_spec)
                     _spec.loader.exec_module(_mod)
                     _val = _mod.read_role_raw(session_id)
-                    if not _val or _val.split(':', 1)[0].split('#', 1)[0] == 'all':
+                    if not _val:
                         return ''
+                    if _val.split(':', 1)[0].split('#', 1)[0] == 'all':
+                        return _mod.name_of(_val) if all_name else ''
                     return _val
                 except Exception:
                     break
@@ -1437,8 +1456,11 @@ def get_session_role(session_id):
             return ''
         with open(defs_path, encoding='utf-8') as f:
             ids = [r.get('id') for r in json.load(f).get('roles', [])]
-        if rid not in ids or rid == 'all':
+        if rid not in ids:
             return ''
+        if rid == 'all':
+            _n = value.split('#', 1)[1].strip() if (all_name and '#' in value) else ''
+            return '' if (not _n or _n.isdigit()) else _n  # 창 제목 전용: all#이름 은 이름만
         if '#' in value and value.split('#', 1)[1].isdigit():
             value = value.split('#', 1)[0]  # 옛 자동 번호(#1)는 표시에서 뺀다
         return value
@@ -1691,7 +1713,8 @@ _host_color = C_CYAN if _host_tag == 'wsl' else C_YELLOW
 _update_terminal_title(project_name, pipeline_state, _rem_proj_val, account_email,
                         entry_tier=pipeline_entry_tier, tier=pipeline_tier, status=pipeline_status,
                         is_team_agent=is_team_agent, rem_now_pct=_rem_now_val,
-                        role=session_role, host_emoji=_host_emoji)
+                        role=session_role or ('' if is_team_agent else get_session_role(session_id, all_name=True)),
+                        host_emoji=_host_emoji)
 
 # ── 출력 (Powerline 스타일) ───────────────────────────
 

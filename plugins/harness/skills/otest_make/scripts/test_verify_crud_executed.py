@@ -2238,5 +2238,178 @@ class DirExpandNoSlashTest(unittest.TestCase):
         self.assertNotIn("Is a directory", out)
 
 
+class BinarySkipTest(unittest.TestCase):
+    """2026-11-14 pd-20 인계: 이진 파일은 binary_skipped(허용 3), 텍스트 디코드 실패·DML 은 fail-closed 유지(차단 3)."""
+    setUp = VerifyCrudFallbackTest.setUp
+    tearDown = VerifyCrudFallbackTest.tearDown
+    write = staticmethod(VerifyCrudFallbackTest.write)
+    set_start = VerifyCrudFallbackTest.set_start
+    run_gate = VerifyCrudFallbackTest.run_gate
+    _assign = VerifyCrudFallbackTest._assign
+
+    def _bin(self, rel, data):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fp:
+            fp.write(data)
+        return path
+
+    def test_bin_a1_xlsx_ext_skipped(self):
+        self.set_start(int(time.time()) - 5)
+        self._assign([self._bin("plan/features.xlsx", b"PK\x03\x04\x80\x81\xfe\xff\x00")])
+        rc, out = self.run_gate()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("DB_SCAN_BINARY_SKIPPED", out)
+        self.assertNotIn("DB_SCAN_UNVERIFIABLE", out)
+
+    def test_bin_a2_nul_bytes_unknown_ext_skipped(self):
+        self.set_start(int(time.time()) - 5)
+        self._assign([self._bin("plan/blob.dat", b"\x00\x01\x80\x81\x00")])
+        rc, out = self.run_gate()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("DB_SCAN_BINARY_SKIPPED", out)
+
+    def test_bin_a3_binary_plus_clean_text_exempt(self):
+        self.set_start(int(time.time()) - 5)
+        self.write(self.repo, "docs/a.md", "문서 한 줄\n")
+        self._assign([self._bin("plan/features.xlsx", b"PK\x80\x00"), os.path.join(self.repo, "docs/a.md")])
+        rc, out = self.run_gate()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("DB_SCAN_BINARY_SKIPPED", out)
+
+    def test_bin_b1_text_ext_invalid_utf8_still_unverifiable(self):
+        self.set_start(int(time.time()) - 5)
+        self._assign([self._bin("hooks/bad.sh", b"#!/bin/sh\n\x80\x81\n")])
+        rc, out = self.run_gate()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("DB_SCAN_UNVERIFIABLE", out)
+        self.assertNotIn("DB_SCAN_BINARY_SKIPPED", out)
+
+    def test_bin_b2_sql_with_nul_not_skipped(self):
+        self.set_start(int(time.time()) - 5)
+        self._assign([self._bin("db/x.sql", b"SELECT 1;\x00\x80")])
+        rc, out = self.run_gate()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("DB_SCAN_UNVERIFIABLE", out)
+
+    def test_bin_b4_utf32be_bom_not_skipped(self):
+        self.set_start(int(time.time()) - 5)
+        self._assign([self._bin("plan/u32.dat", b"\x00\x00\xfe\xff" + "SELECT 1".encode("utf-32-be"))])
+        rc, out = self.run_gate()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("DB_SCAN_UNVERIFIABLE", out)
+        self.assertNotIn("DB_SCAN_BINARY_SKIPPED", out)
+
+    def test_bin_b3_binary_plus_dml_text_blocked(self):
+        self.set_start(int(time.time()) - 5)
+        self.write(self.repo, "hooks/q.sh", f"#!/bin/sh\nQ='{_DML}'\n")
+        self._assign([self._bin("plan/features.xlsx", b"PK\x80\x00"), os.path.join(self.repo, "hooks/q.sh")])
+        rc, out = self.run_gate()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("DB_CONTACT_DETECTED", out)
+
+
+# ── 2026-11-19 ohoops 사이클14: H-1(goal_ids 목록 별칭) · H-2(비-CRUD 고정 복합어) ──
+class GoalIdsCompoundC14Test(unittest.TestCase):
+    setUp = VerifyCrudFallbackTest.setUp
+    tearDown = VerifyCrudFallbackTest.tearDown
+    write = staticmethod(VerifyCrudFallbackTest.write)
+    run_gate = VerifyCrudFallbackTest.run_gate
+    _criteria = C172FalsePositiveTest._criteria
+    _assignment = C172FalsePositiveTest._assignment
+    _evdir = C177HarnessTest._evdir
+    _db_assignment = C177HarnessTest._db_assignment
+    _emit = C177HarnessTest._emit
+    _partial_path = C177HarnessTest._partial_path
+    _partial = C177HarnessTest._partial
+    INSPECT = C177HarnessTest.INSPECT
+    DB_SVC = C177HarnessTest.DB_SVC
+    EV_OK = C177HarnessTest.EV_OK
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_verify_module()
+
+    def crud(self, desc, verify=""):
+        return self.mod.is_crud_item({"description": desc, "verify": verify}, trust_item_crud=False)
+
+    # ── H-2 오탐 사례(ohoops 사이클14 AC 원문): CRUD 로 보지 않는다 ──
+    def test_h2_c14_ac_names_not_crud(self):
+        for name in ("판정 저장소 worktree 고정 상태에서 이월 8건 PASS·goal auto_script 전부 OH_REPO·C13_REPO 명시",
+                     "Android 글꼴 URI·앱 이름 수정",
+                     "adopt·바뀐 파일·입력 보존"):
+            item = {"id": "AC14-X", "name": name, "verify_kind": "script", "item_crud": False,
+                    "expected": "모든 verify_script rc=0"}
+            self.assertFalse(self.mod.is_crud_item(item, trust_item_crud=False), name)
+
+    # ── H-2 정탐 사례: 복합어를 지운 뒤에도 CRUD 어휘가 남거나, 목록 밖 복합어면 그대로 CRUD ──
+    def test_h2_real_crud_kept(self):
+        self.assertTrue(self.crud("판정 저장소에 판정 결과를 저장한다"))
+        self.assertTrue(self.crud("결과 저장소에 저장"))
+        self.assertTrue(self.crud("판정 저장소 생성"))
+        self.assertTrue(self.crud("사용자 입력 보존 후 레코드 추가"))
+        self.assertTrue(self.crud("입력 값을 DB 에 저장"))
+        self.assertTrue(self.crud("앱 이름 수정 후 설정 테이블 UPDATE"))
+        self.assertTrue(self.crud("사용자 이름 수정"))   # "이름 수정" 은 목록에 없다
+        self.assertTrue(self.crud("부서 코드 수정"))     # "코드 수정" 은 일부러 넣지 않았다
+        self.assertTrue(self.crud("코드 수정"))
+        self.assertTrue(self.crud("사용자 정보를 저장한다"))
+
+    # ── H-1 단위: 별칭 id 목록 ──
+    def test_h1_alias_ids_order_and_dedupe(self):
+        ids = self.mod._goal_alias_ids
+        self.assertEqual(ids({"id": "AC", "goal_id": "G1", "goal_ids": ["G2", "G1", "AC", "", None, True]}),
+                         ["G1", "G2"])
+        self.assertEqual(ids({"id": "AC", "goal_ids": ["R1", "R2"]}), ["R1", "R2"])
+        self.assertEqual(ids({"id": "AC", "goal_id": "G1"}), ["G1"])
+        self.assertEqual(ids({"id": "G1", "goal_id": "G1"}), [])
+        self.assertEqual(self.mod._goal_alias({"id": "AC", "goal_ids": ["R1", "R2"]}), "R1,R2")
+        self.assertEqual(self.mod._goal_alias({"id": "AC", "goal_id": "G1"}), "G1")
+
+    def test_h1_combine_rule(self):
+        comb = self.mod._combine_goal_rows
+        self.assertEqual(comb([{"status": "PASS"}, {"status": "PASS"}])["status"], "PASS")
+        self.assertEqual(comb([{"status": "PASS"}, {"status": "FAIL"}, {"status": "UNDET"}])["status"], "FAIL")
+        one = {"id": "G1", "status": "UNDET"}
+        self.assertIs(comb([one]), one)
+
+    # ── H-1 통합: --emit-from-goal → --final ──
+    def _multi_case(self, gate_rows):
+        evdir = self._evdir({"AC-C.json": dict(self.EV_OK, live_rows=False)})
+        item = dict(C172FalsePositiveTest.CRUD_ITEM, id="AC-C", goal_ids=["G1", "G3"], evidence="AC-C.json")
+        self._criteria([self.INSPECT, item], {"evidence_dir": evdir})
+        self._db_assignment()
+        rc, out = self._emit(gate_rows, 1)
+        self.assertEqual(rc, 1, out)
+        return self.run_gate()
+
+    # 양성: 목록의 goal 행이 모두 PASS 면 별칭으로 찾고 AC 자신의 증거로 인정한다(종전엔 기록 누락)
+    def test_h1_goal_ids_all_pass_acknowledged(self):
+        rc, out = self._multi_case("G1\tPASS\trc=0\nG3\tPASS\trc=0\nG2\tFAIL\trc=1\n")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("PARTIAL_ACKNOWLEDGED", out)
+        self.assertIn("AC-C: goal G1,G3 PASS(별칭) + 이 AC 의 CRUD 증거 확인", out)
+
+    # 음성: 하나라도 FAIL 이면 AC 는 미통과다(PASS 로 접히지 않는다)
+    def test_h1_goal_ids_one_fail_not_pass(self):
+        rc, out = self._multi_case("G1\tPASS\trc=0\nG3\tFAIL\trc=1\nG2\tFAIL\trc=1\n")
+        self.assertIn("AC-C: goal G1,G3 미통과로 기록됨(PARTIAL", out)
+        self.assertNotIn("PASS(별칭) + 이 AC 의 CRUD 증거 확인", out)
+        self.assertFalse(os.path.isfile(self.evidence), out)
+
+    # 음성: 목록의 goal 행이 하나라도 없으면 별칭을 쓰지 않고 기록 누락으로 거부한다
+    def test_h1_goal_ids_missing_row_rejected(self):
+        rc, out = self._multi_case("G1\tPASS\trc=0\nG2\tFAIL\trc=1\n")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("AC-C: make_partial 에 기록 없음 — 거부", out)
+        self.assertNotIn("PARTIAL_ACKNOWLEDGED", out)
+
+    # 음성: 접두 일치 금지는 목록에서도 같다(G1 은 G12 행으로 잡히지 않는다)
+    def test_h1_goal_ids_prefix_rejected(self):
+        rc, out = self._multi_case("G12\tPASS\trc=0\nG3\tPASS\trc=0\nG2\tFAIL\trc=1\n")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("AC-C: make_partial 에 기록 없음", out)
+
+
 if __name__ == "__main__":
     unittest.main()

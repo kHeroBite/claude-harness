@@ -45,7 +45,8 @@ otest는 독립적 평가자로서 다음 페르소나를 유지해야 한다:
 ```yaml
 UUID_결정:
   UUID=$PIPELINE_UUID
-  mcp__oio__bash_exec(command='mkdir -p $HOME/.claude/session-env/${UUID}/{logs,evidence,plans}')
+  # bash_exec 는 dash 라 {a,b} 중괄호 확장이 안 된다(리터럴 폴더 생성) — 경로를 하나씩 쓴다
+  mcp__oio__bash_exec(command='S=$HOME/.claude/session-env/${UUID}; mkdir -p "$S/logs" "$S/evidence" "$S/plans"')
 
 팀에이전트_UUID_규칙: PIPELINE_UUID 환경변수 값을 그대로 사용. resolve_uuid() 호출 금지.
 예: UUID=$PIPELINE_UUID (환경변수에서 직접 읽기)
@@ -185,6 +186,14 @@ o3~o5:           Phase 1 + Phase 2 전체
 
 ```yaml
 otest_3단계_구조:
+  0단계: 배정 범위 대조 — collab_board.py scope-check (o3+ 다중 odev, file_assignment.json 이 있을 때)
+    "odev 가 배정받은 파일만 바꿨나?"
+    git -C <작업 폴더> diff --name-only <rollback_hash> 결과와 git ls-files --others --exclude-standard 결과를 합쳐
+      python3 <AI>/.claude/scripts/collab_board.py scope-check --assign $HOME/.claude/session-env/${UUID}/file_assignment.json --changed -
+    rc=0 PASS → 1단계 진행 / rc=1 FAIL(배정 밖·중복 소유·다른 팀원 파일 변경) → 위반 파일 목록과 함께 team-lead 에 역라우팅 보고(otest 대기)
+    rc=3(인자 오류)·배정표 부재 → 경고만 남기고 1단계 진행(차단 아님)
+    ok_pipeline "odev 완료 후 0.5" 의 리드 대조와 같은 명령이며, otest 가 독립 평가자로 한 번 더 확인한다.
+
   1단계: Skill('otest_infra') — Phase 1 인프라 검증
     "빌드되고 실행되나?"
     otest_build → otest_run → otest_log
@@ -480,6 +489,13 @@ sweep (otest 마지막 — 결과 파일 저장·완료 통보 직전):
   3. ofinish 4-0a — harness_cleanup.py --scope self 가 sweep 을 자동 호출(최종 안전망)
   역라우팅으로 otest 를 다시 돌리면 다음 마지막 단계에서 다시 sweep 한다. ROOF 진행 중에는 ofinish 쪽 삭제가 0건이므로 otest 마지막 sweep 이 유일한 정리 지점이다.
 ```
+
+## 임시 파일 위치 (단계별 임시 폴더)
+
+에이전트가 직접 쓰는 임시 파일(시험용 스크립트·결과·임시 로그·임시 빌드물)은 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" ensure test --uuid ${UUID}` 가 돌려준 `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/work/tmp/test` 에만 둔다.
+저장소·프로젝트 루트·`/mnt/c` 에 만들지 않는다. 재사용할 시험 자산만 test_root 로 승격한다.
+역할 차이는 이렇다. stage_tmp 는 에이전트가 직접 쓰는 임시 파일 위치이고, 위 test_artifacts.py 는 시험 프로세스가 만드는 임시 파일 위치(TMPDIR 리디렉션)이다. 둘을 합치지 않는다.
+사이클 끝 ofinish 4-0a 가 `work/` 를 지운다. 이 안내는 문서 규칙이며 물리 강제는 없다.
 
 ## 결과 파일 저장
 

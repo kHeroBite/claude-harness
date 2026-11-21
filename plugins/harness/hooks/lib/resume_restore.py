@@ -23,6 +23,11 @@
 
 판단이 서지 않으면 재수행(missing) 쪽으로 기운다 (L-670 원칙).
 
+PAUSE 규칙 (oshutdown 종료 이벤트)
+  PAUSE_WSL_RESTART·PAUSE_OS_SHUTDOWN 과 PAUSE_[A-Z0-9_]{1,40} 꼴 이벤트를 읽되 판정용 last_event 에서는 뺀다.
+  마지막 비-PAUSE 이벤트 뒤의 PAUSE 줄 stage(PLAN·DEV·TEST·DONE)로 stage 를 복원하고, 아니면 그 직전 이벤트로 폴백한다.
+  결과 dict 의 paused_by 에 그 PAUSE 이름(없으면 "")을 남긴다. rc=5·FINISH_DONE·ofinish_done 판정 순서는 바뀌지 않는다.
+
 시험 주입 환경변수
   RR_TEST_BOOT_ID  현재 boot_id 대신 쓸 값
   RR_TEAMS_DIR     teams 디렉토리 대신 쓸 경로
@@ -30,6 +35,7 @@
 import calendar
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -42,6 +48,11 @@ KNOWN_EVENTS = {
     "DONE_START", "DONE_SUBSTEP", "DONE_ALL_DONE",
     "FINISH_DONE", "BATCH_NEXT", "BATCH_PAUSE", "BATCH_ABORT",
 }
+# [oshutdown PAUSE 2026-11-14] 종료 직전 일시정지 이벤트. 명시 상수 + 접두 규칙(PAUSE_ + 대문자·숫자·_ 1~40자, fullmatch).
+#   PAUSE 이벤트는 판정용 last_event 에 넣지 않는다(FINISH_DONE·_finish_mismatch·ofinish_done 순서 유지).
+#   그 줄의 stage(ACTIVE_STAGES 일 때) 또는 직전 비-PAUSE 이벤트의 EVENT_STAGE 로 stage 를 복원하고 paused_by 에 이름을 남긴다.
+PAUSE_EVENTS = {"PAUSE_WSL_RESTART", "PAUSE_OS_SHUTDOWN"}
+PAUSE_RE = re.compile(r"PAUSE_[A-Z0-9_]{1,40}")
 START_EVENTS = {"OK_START", "PLAN_START", "DEV_START", "TEST_START", "DONE_START"}
 NON_IDLE = {"PLAN", "DEV", "TEST", "DONE", "FINISH", "EARLY_TERM", "ERROR"}
 # 마지막 이벤트 → 복원할 stage (보존 state 가 비었을 때만 쓴다)
@@ -139,8 +150,24 @@ def _parse_ts(ts):
         return None
 
 
+def _is_pause(ev_name):
+    """PAUSE_* 종료 이벤트인가 — 명시 상수 또는 접두 규칙 fullmatch (소문자·공백·길이 초과는 무시)."""
+    if not isinstance(ev_name, str):
+        return False
+    return ev_name in PAUSE_EVENTS or PAUSE_RE.fullmatch(ev_name) is not None
+
+
+def _pause_tail(events):
+    """마지막 비-PAUSE 이벤트 뒤에 붙은 PAUSE 이벤트 중 마지막 것(dict) — 없으면 None."""
+    for ev in reversed(events):
+        if _is_pause(ev.get("event")):
+            return ev
+        return None
+    return None
+
+
 def load_events(sd):
-    """checkpoint.jsonl → 알려진 이벤트 목록 (STATE_TRANSITION·REROUTE·파싱 실패 줄 제외)."""
+    """checkpoint.jsonl → 알려진 이벤트 + PAUSE_* 이벤트 목록 (STATE_TRANSITION·REROUTE·파싱 실패 줄 제외)."""
     raw = _read_text(os.path.join(sd, "checkpoint.jsonl"))
     events = []
     if not raw:
@@ -153,7 +180,7 @@ def load_events(sd):
             ev = json.loads(line)
         except ValueError:
             continue
-        if isinstance(ev, dict) and ev.get("event") in KNOWN_EVENTS:
+        if isinstance(ev, dict) and (ev.get("event") in KNOWN_EVENTS or _is_pause(ev.get("event"))):
             events.append(ev)
     return events
 
@@ -196,8 +223,7 @@ def load_preserve(sd):
     latest["_auto"] = _first_line(os.path.join(_pd, "auto"))[:16] if _pd else ""
     latest["_rollback_hash"] = _first_line(os.path.join(_pd, "rollback_hash"))[:64] if _pd else ""
     files = {}
-    # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정): 구 보존본 이름도 읽는다
-    for _fn in ("goal.json", "oroof_active", "oroof_active.json", "oralph_active", "oralph_active.json"):
+    for _fn in ("goal.json", "oroof_active", "oroof_active.json"):
         _p = os.path.join(_pd, _fn) if _pd else ""
         if _p and os.path.isfile(_p) and os.path.realpath(_p).startswith(os.path.realpath(_pd) + os.sep):
             files[_fn] = _p
@@ -280,7 +306,14 @@ def judge(sd):
         return 4, {"resumable": False, "reason": "parse_error", "detail": str(exc)}
     if pres is None:
         return 3, {"resumable": False, "reason": "no_preserve"}
-    events = load_events(sd)
+    all_events = load_events(sd)
+    # [oshutdown PAUSE] 판정용 목록·last_event 는 PAUSE_* 를 뺀 것이다 — 아래 판정 순서는 종전과 같다.
+    events = [ev for ev in all_events if not _is_pause(ev.get("event"))]
+    pause_ev = _pause_tail(all_events)
+    paused_by = pause_ev.get("event", "") if pause_ev else ""
+    pause_stage = (pause_ev.get("stage") or "").strip() if pause_ev else ""
+    if pause_stage not in ACTIVE_STAGES:
+        pause_stage = ""
     last_event = events[-1]["event"] if events else ""
     last_raw = last_raw_event(sd)
     # [c199 건6 2026-10-24] 완료 기록(FINISH_DONE·ofinish_done)이 최신이어도 live state 나 그 뒤 보존본이
@@ -300,12 +333,16 @@ def judge(sd):
     if not events:
         # [pd 실사용] checkpoint 에 STATE_TRANSITION 뿐이어도 보존본 state 가 진행 중이면 재개한다.
         #   위 rc=5·FINISH_DONE·ofinish_done 판정을 모두 통과한 뒤에만 도달한다(순서 유지).
-        if (pres["_state_line"].split() or [""])[0] not in ACTIVE_STAGES:
+        if (pres["_state_line"].split() or [""])[0] in ACTIVE_STAGES:
+            state_source = "preserve_fallback"
+        elif pause_stage:
+            state_source = "checkpoint_pause"
+        else:
             return 3, {"resumable": False, "reason": "no_checkpoint"}
-        state_source = "preserve_fallback"
     state_tok = (pres["_state_line"].split() or [""])[0]
     if state_tok not in NON_IDLE:
-        state_tok = EVENT_STAGE.get(last_event, "")
+        # PAUSE 가 마지막이면 그 줄의 stage, 아니면(또는 stage 가 비었으면) 직전 비-PAUSE 이벤트의 EVENT_STAGE
+        state_tok = pause_stage or EVENT_STAGE.get(last_event, "")
     if not state_tok:
         return 3, {"resumable": False, "reason": "no_stage", "last_event": last_event}
     cur_boot = current_boot_id()
@@ -324,7 +361,8 @@ def judge(sd):
         "resumable": True, "reason": pres.get("reason", ""), "saved_at": saved_at, "age_sec": age,
         "conv_id": pres["_conv_id"], "state": state_tok, "classification": pres["_classification"],
         "last_event": last_event, "last_raw_event": last_raw, "boot_changed": boot_changed, "current_boot_id": cur_boot,
-        "preserve_dir": pres["_pdir"], "state_source": state_source, "_pres": pres, "_events": events,
+        "preserve_dir": pres["_pdir"], "state_source": state_source, "paused_by": paused_by,
+        "_pres": pres, "_events": events,
     }
     return 0, info
 
@@ -452,14 +490,48 @@ def _subagents(sd, start_epoch):
     return out
 
 
-def _respawn_prompt(sd, uuid, name, role, conv_id, snap, result, status, todos_done, todos_left, files):
-    spawn = _read_text(os.path.join(sd, "agent_state", name + ".spawn.md"), SPAWN_MAX)
+SPAWN_HDR_RX = re.compile(r"^<!-- agent_state conv_id=(\S*) spawned_at=(\d+) -->$")
+SPAWN_WARN_PREFIX = "이 파일의 conv_id 가 현재 conv_id"
+
+
+def _spawn_text(path, conv_id, start_epoch):
+    """spawn.md 원문(헤더·경고 줄 제거)과 배제 사유를 돌려준다. 배제되면 원문은 None.
+
+    헤더 conv_id 가 현재 conv_id 와 다르면 옛 사이클 원문이다. 헤더가 없으면(배포 전 옛 파일) 판정 불가로 보고
+    파일 mtime 이 이번 사이클 시작(start_epoch - START_SLACK_SEC)보다 이르면 배제한다. start_epoch 를 모르면 종전대로 쓴다.
+    """
+    raw = _read_text(path, SPAWN_MAX)
+    if not raw or not raw.strip():
+        return None, ""
+    first, _, rest = raw.partition("\n")
+    m = SPAWN_HDR_RX.match(first.strip())
+    if m:
+        if conv_id and m.group(1) != conv_id:
+            return None, "conv_id 불일치({h} ≠ 현재 {c})".format(h=m.group(1) or "빈값", c=conv_id)
+        if rest.startswith(SPAWN_WARN_PREFIX):
+            rest = rest.partition("\n")[2]
+        return (rest if rest.strip() else None), ""
+    if start_epoch is not None:
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            mt = None
+        if mt is not None and mt < start_epoch - START_SLACK_SEC:
+            return None, "헤더 없음 + 사이클 시작 이전 파일"
+    return raw, ""
+
+
+def _respawn_prompt(sd, uuid, name, role, conv_id, snap, result, status, todos_done, todos_left, files,
+                    start_epoch=None):
+    spawn, excluded = _spawn_text(os.path.join(sd, "agent_state", name + ".spawn.md"), conv_id, start_epoch)
     if not spawn or not spawn.strip():
         # spawn 원문이 없으면 최소 프롬프트로 대신한다 (정직 고지 포함)
         spawn = (
             "PIPELINE_UUID={u}\n\n당신은 {n} 이다. Skill('{r}') 를 호출해 스킬을 로딩한 뒤 실행하라.\n"
             "(spawn 프롬프트 원문 사본이 없어 최소 프롬프트로 재구성했다. 담당 범위는 아래 복원 컨텍스트와 계획서를 따른다.)\n"
         ).format(u=uuid, n=name, r=role or "odev")
+        if excluded:
+            spawn += "(옛 사이클 spawn 원문 배제: {e})\n".format(e=excluded)
     li = snap.get("last_instruction") or {}
     lr = snap.get("last_report") or {}
     lines = [
@@ -533,9 +605,12 @@ def build_plan(sd, info, lead_session=""):
     agents = []
     for name in sorted(targets):
         snap = snaps.get(name, {})
+        if conv_id and snap.get("conv_id") and snap.get("conv_id") != conv_id:
+            snap = {}  # 옛 사이클 스냅샷(재spawn 직후 첫 기록 전 중단) — 지시·보고·todos 를 승계하지 않는다
         kv = registry.get(name, {})
         role = snap.get("role") or kv.get("agent_type") or ""
-        files = snap.get("files_owned") or (fa_agents.get(name) or {}).get("files") or []
+        snap_files = snap.get("files_owned") if conv_id and snap.get("conv_id") == conv_id else None
+        files = snap_files or (fa_agents.get(name) or {}).get("files") or []
         result = _read_json(os.path.join(sd, "work", name + "_result.json"))
         status = "missing"
         todos_done = []
@@ -588,7 +663,8 @@ def build_plan(sd, info, lead_session=""):
                 pass
         else:
             text = _respawn_prompt(sd, uuid, name, role, conv_id, snap, result, status,
-                                   list(todos_done) + todos_done_names, todos_left, files)
+                                   list(todos_done) + todos_done_names, todos_left, files,
+                                   start_epoch=start_epoch)
             _atomic_write(rpath, text)
             entry["respawn_prompt"] = "work/respawn/" + name + ".md"
         agents.append(entry)
@@ -600,11 +676,10 @@ def build_plan(sd, info, lead_session=""):
         _g = _read_json(goal_src)
         if isinstance(_g, dict) and isinstance(_g.get("locked"), bool):
             goal_locked = _g["locked"]
-    # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정): 신 이름 우선, 없으면 구 이름
-    oa_src = pfiles.get("oroof_active", "") or pfiles.get("oralph_active", "")
-    oaj_src = pfiles.get("oroof_active.json", "") or pfiles.get("oralph_active.json", "")
+    oa_src = pfiles.get("oroof_active", "")
+    oaj_src = pfiles.get("oroof_active.json", "")
     _st_tokens = pres["_status"].split("|")
-    roof_gate = ("ROOF" in _st_tokens) or ("RALPH" in _st_tokens) or bool(oa_src or oaj_src)  # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정)
+    roof_gate = ("ROOF" in _st_tokens) or bool(oa_src or oaj_src)
     subagents = _subagents(sd, start_epoch)
     stale_records = []
     if info["boot_changed"]:
@@ -620,9 +695,8 @@ def build_plan(sd, info, lead_session=""):
             "team_name_preserved": pres["_team_name"],
             "auto": pres["_auto"],
             "oroof_active_src": oa_src, "oroof_active_json_src": oaj_src,
-            # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정): 라이브 판정은 신·구 이름 모두
             "oroof_live_exists": any(os.path.isfile(os.path.join(sd, _n)) for _n in
-                                     ("oroof_active", "oroof_active.json", "oralph_active", "oralph_active.json")),
+                                     ("oroof_active", "oroof_active.json")),
             "goal_src": goal_src, "goal_live_exists": os.path.isfile(os.path.join(sd, "goal.json")),
             "goal_locked": goal_locked,
             "rollback_hash": pres["_rollback_hash"],

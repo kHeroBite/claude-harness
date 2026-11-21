@@ -5,7 +5,7 @@
 # 환경변수: madb.sh 와 동일(ADB·SERIAL·OUT). 종료코드 0=탭함, 1=못 찾음(마지막 덤프는 $OUT/tapx_last.txt)
 export LC_ALL=C.UTF-8
 HERE=$(cd "$(dirname "$0")" && pwd); M="bash $HERE/madb.sh"
-OUT=${OUT:-./otest_mobile_out}; mkdir -p "$OUT"
+OUT=${OUT:-${OTEST_MOBILE_OUT:-${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out}}; mkdir -p "$OUT"
 PAT=$1; WAIT=${2:-3}; TRIES=${3:-3}; GAP=${4:-3}
 [ -n "$PAT" ] || { echo "사용: tapx.sh <정규식> [대기초] [재시도] [간격초]" >&2; exit 2; }
 c=""

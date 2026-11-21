@@ -1,11 +1,11 @@
 #!/bin/bash
 # 대상 앱의 ANR 창이 뜨는 순간 메인 스레드 스택·직전 logcat·lastanr·/data/anr 트레이스를 자동 수집하는 감시기 — stop 파일로 종료
 # 사용: anr_catcher.sh [간격초=3]   (백그라운드: nohup bash anr_catcher.sh > /dev/null 2>&1 & disown)
-# 환경변수: ADB·SERIAL·PKG(필수), OUT(기본 ./otest_mobile_out) — 결과는 $OUT/anr_catch/, 종료는 touch $OUT/anr_catcher.stop
+# 환경변수: ADB·SERIAL·PKG(필수), OUT(기본 ${OTEST_MOBILE_OUT:-${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out}) — 결과는 $OUT/anr_catch/, 종료는 touch $OUT/anr_catcher.stop
 # 스택 수집(debuggerd -b)은 root(에뮬 userdebug 이미지)에서만 된다. 실기기(user 빌드)는 bugreport 의 /data/anr 트레이스로 대체한다.
 export LC_ALL=C.UTF-8
 : "${ADB:?}" "${SERIAL:?}" "${PKG:?}"
-OUT=${OUT:-./otest_mobile_out}; C=$OUT/anr_catch; mkdir -p "$C"; rm -f "$OUT/anr_catcher.stop"
+OUT=${OUT:-${OTEST_MOBILE_OUT:-${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out}}; C=$OUT/anr_catch; mkdir -p "$C"; rm -f "$OUT/anr_catcher.stop"
 IV=${1:-3}; last=""
 # MONO_DEBUGGERD_GUARD: 대상이 Mono(.NET MAUI/Xamarin) 앱이면 debuggerd -b 를 실행하지 않는다.
 #   debuggerd 의 스레드 정지 신호가 Mono 스레드 정지와 충돌해 앱이 SIGABRT(mono-threads.c:223)로 죽는다(실측 2026-10-24).

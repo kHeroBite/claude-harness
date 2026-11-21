@@ -1,6 +1,6 @@
 ---
 name: ofinish
-description: "파이프라인 마무리. pane 진단 + 잔류 파일 정리 + 통계 출력 + ntfy 알림 발송 + 종료 배너. 팀 디렉토리는 세션 종료 시 Claude Code가 자동 정리하므로 ofinish가 건드리지 않음. 메인 에이전트에서 직접 실행. 독립 실행(/ofinish)으로 수동 정리도 가능. Auto-activates when: pipeline completed, team cleanup needed."
+description: "파이프라인 마무리. pane 진단 + 잔류 파일 정리 + 통계 출력 + ntfy 알림 발송 + 종료 배너. 팀 디렉토리는 세션 종료 시 Claude Code가 자동 정리하므로 ofinish가 건드리지 않음. 메인 에이전트에서 직접 실행. 독립 실행(/ofinish)으로 수동 정리도 가능."
 invocation:
   user_callable: true
   pipeline_callable: true
@@ -273,7 +273,7 @@ step3_5_next_action_autoloop:
   auto_ON_세션_정합 (oto 자율모드 — 계획 §2-8, 완주 가드 F-OTO-2·F-OTO-9 와 동일 규칙):
     - auto=ON(oto) 세션의 next_action.json 은 "handoff_kind":"blocked_only"(goal 의 blocked·blocked_by 항목 id 만 담은 blocked_ids) 또는 "carryover"(open 잔여 id 를 담은 carry_ids) 둘뿐이다. 그 밖의 인계는 write_guard·완주 가드가 차단한다.
     - auto=ON 세션의 next_action(blocked_only·carryover)은 ofinish 가 소비하지 않는다. carryover 는 다음 /oto 진입부(0_잔업_이어받기)가 소비하고, oto 는 ROOF 경로라 next_action 이 Phase 2 이후에 생긴다.
-    - open FAIL·UNDET 는 oto 검증 루프(FINISH→DEV 재진입)가 먼저 처리하고, 남으면 carryover 로 이월해 곧바로 다음 사이클을 착수한다. 체인 상한(cycle_cap)·진전 없음(no_progress)·EARLY_TERM 에 닿았을 때만 oto_incomplete.json({fail_ids, reason, iteration, max_iterations, detail})으로 '미완료'를 정직하게 보고한다.
+    - open FAIL·UNDET 는 oto 검증 루프(FINISH→DEV 재진입)가 먼저 처리하고, 남으면 carryover 로 이월해 곧바로 다음 사이클을 착수한다. 체인 상한은 없고 진전이 없으면 strategy_change 로 수단을 바꿔 재시도한다. blocked_after_retries·runaway·EARLY_TERM 에 닿았을 때만 oto_incomplete.json({fail_ids, reason, iteration, max_iterations, detail})으로 '미완료'를 정직하게 보고한다.
     - auto=OFF 세션은 아래 기존 동작 그대로다.
 
   파일: ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/next_action.json
@@ -373,8 +373,10 @@ step3_5_next_action_autoloop:
 step4_임시파일_삭제:
   도구: mcp__oio__bash_exec
   # → 삭제 목록 전체: [references/CLEANUP_FILES.md](references/CLEANUP_FILES.md) "Step 4 임시파일 삭제 목록"
-  요약: Step 4-0a harness_cleanup.py 승격+자기 세션 정리, 4-0b 죽은 세션 자동 회수(승인 표식 있을 때만, 없으면 no-op), 4-1 기존 삭제 목록(상태/플래그 파일+agents/evidence/panes/compact/work) — 상세 CLEANUP_FILES.md
-  순서: 4-0a → 4-0b → 4-1 을 순차 실행한다. 4-0a·4-0b 는 --fail-open 이며 rc·timeout 과 무관하게 4-1 로 진행한다.
+  요약: Step 4-0a harness_cleanup.py 승격+자기 세션 정리, 4-0b 죽은 세션 자동 회수(승인 표식 있을 때만, 없으면 no-op), 4-0c 저장소 untracked __pycache__ 정리, 4-1 기존 삭제 목록(상태/플래그 파일+agents/evidence/panes/compact/work) — 상세 CLEANUP_FILES.md
+  gc: Step 4-0d 가 `harness_cleanup.py --scope gc --uuid ${UUID} --project "<프로젝트 루트>" --apply --budget 20 --fail-open` 로 이번 사이클 군더더기를 정리한다(odone_cleanup 9번 dry-run 과 같은 판정 재실행). 결과는 logs/gc_report.json 에 남는다. 장부 hook 이 settings.json 미등록이면 장부가 비어 대상 0건이 정상이다.
+  임시폴더_현황: 4-0a 가 `work/` 를 통째 지우기 전에 임시 폴더 현황을 남긴다. `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" list --json --uuid ${UUID} > "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/logs/stage_tmp_report.json"` 를 실행한다. 실패(rc≠0)해도 4-0a 로 진행하고(fail-open) 배너에 사유를 적는다.
+  순서: stage_tmp list → 4-0a → 4-0b → 4-0c → 4-0d → 4-1 을 순차 실행한다. 4-0a~4-0d 는 --fail-open 이며 rc·timeout 과 무관하게 4-1 로 진행한다(gc 실패가 종료를 막지 않는다).
 
 ```
 
@@ -391,10 +393,21 @@ step5_종료_배너:
     | 커밋 해시       | {git rev-parse HEAD} |
     | 변경 파일 수    | {git diff --stat}    |
     | 파이프라인 상태 | FINISH (IDLE 전환은 Step 8에서 완료) |
+    | gc              | 정리: 삭제 {N} / 격리 {N} / 보류 {N} |
+    | 장부            | 생성 {N} / 수정 {N} / 삭제 {N} · 장부 밖 새 미추적 {N} |
+    | 임시 폴더       | 임시 파일 {N}건 (plan {N} / dev {N} / test {N} / done {N}, 합 {B}바이트) — 4-0a 에서 삭제됨 |
     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    (보류가 1건 이상이면 표 아래에 보류 상위 5개를 "  - <경로> — <사유>" 로 나열한다)
   데이터_수집:
     커밋: git rev-parse --short HEAD
     변경: git diff HEAD~1 --stat | tail -1
+    gc: $HOME/.claude/session-env/${UUID}/logs/gc_report.json 의 gc.deleted·gc.quarantined 중 applied=true 건수, gc.held 길이, gc.held 앞 5개 path·reason.
+      파일 부재·파싱 실패·gc.blocked 비어 있지 않음이면 표 행을 "gc | 정리: 건너뜀({사유})" 로 적는다. 장부 hook 미등록이면 0/0/0 이 정상이다. 배너 작성 실패가 종료를 막지 않는다.
+    장부: `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/file_ledger_report.py" --uuid ${UUID} --project "<프로젝트 루트>" --json` 를 실행해 `logs/ledger_report.json` 에 저장하고 counts 의 created·modified·deleted 와 untracked_new 건수를 장부 행에 적는다(이번 사이클 장부 목록).
+      note 에 `untracked_skipped` 가 있으면 장부 행 뒤에 `미추적 보완: 건너뜀(사유)` 를 붙인다. 실패하면 행을 `장부 | 보고: 건너뜀(사유)` 로 적으며 종료를 막지 않는다.
+      Step 5 는 4-0d 의 gc `--apply` 뒤라서 "장부 밖 새 미추적" 에는 gc 가 지우지 않고 남긴(보류) 분만 보인다. 이미 정리된 파일은 목록에 나타나지 않는다.
+    임시 폴더: `logs/stage_tmp_report.json`(4-0a 직전 저장분)을 읽어 stages 별 files 와 total 의 files·bytes 를 임시 폴더 행에 적는다. 파일이 없거나 깨졌으면 행을 `임시 폴더 | 보고: 건너뜀(사유)` 로 적는다.
+      장부 보고의 "임시" 수는 장부 기준(`/tmp` 등 시스템 임시 폴더)이고, 세션 임시 폴더(`work/tmp/<단계>`) 파일 수는 임시 폴더 행이 맡는다.
 
 ```
 
@@ -481,6 +494,7 @@ Step_7.5 (o1/o2 경량 커밋 — tier=o1/o2에서만 실행):
   - evidence/마커 정리: Step 4 임시 파일 삭제와 Step 6 checkpoint·evidence 마커. entry_tier 는 pre_cleanup_3b 에서 classification 과 함께 삭제한다.
   - 타 세션 종료 통지: Step 8 의 종료 통지 규칙에 따라 해당될 때만 발송한다.
   - Step 5 배너에는 "커밋 없음" 을 표기한다.
+  - 사후 질문 큐: 이 경로의 마지막 단계(위 수행 항목 완료 + 잔업 0 + 팀원 0)에서 "Step 8.5: 사후 질문 큐" 절의 절차(arm 부터 finalize 까지)를 똑같이 수행한다.
 생략:
   - Step 0.5 FINISH 전이 (문서 갱신 게이트 포함), Step 1.5, Step 3, Step 3.5, Step 7.5 커밋, Step 8 IDLE 전이.
   - ntfy (Step 7) 는 생략한다. 산출물이 계획 파일뿐이라 알릴 변경이 없다.
@@ -494,49 +508,37 @@ state: IDLE 을 유지한다 (이미 IDLE 이므로 전환 호출 없음).
 ```yaml
 step8_oroof_gate:
   주의: ntfy 발송(Step 7) + o1/o2 커밋(Step 7.5) 완료 후 가장 먼저 oroof 활성 여부 확인
-  # [ROOF-COMPAT] status_has ROOF 를 우선 검사하고 구 RALPH 토큰도 함께 인식한다 → 둘 다 음성이면 oroof_active(.json) 파일, 이어서 구 oralph_active(.json) 파일 순으로 폴백
-  # 구 RALPH 토큰·oralph_active 폴백은 deprecation window 1주기 한시 운용 (다음 release window 후 제거 예정)
+  # status_has ROOF 를 우선 검사한다 → 음성이면 oroof_active(.json) 파일로 폴백 (구 이름 호환은 2026-11-13 제거)
   절차: |
     STATUS_FILE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/status"
     OROOF_FLAG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/oroof_active"
     # [사이클39 L-77x] 파일명 양쪽 허용 — oroof_active 우선, 없으면 oroof_active.json 폴백.
-    # 배경: 사이클38 실사고 — oto가 oralph_active.json 을 만들었는데 여기서는 확장자 없는
+    # 배경: 사이클38 실사고 — oto가 .json 확장자 플래그 파일을 만들었는데 여기서는 확장자 없는
     #       이름만 봐서 2순위 폴백이 원리적으로 매칭 불가 → 검증 루프가 통째로 스킵됐다.
     #       기존 세션 호환을 위해 정본을 바꾸지 않고 양쪽을 모두 인정한다.
     if [ ! -f "${OROOF_FLAG}" ] && [ -f "${OROOF_FLAG}.json" ]; then
       OROOF_FLAG="${OROOF_FLAG}.json"
       echo "⚠️ [oroof gate] oroof_active.json 감지 — 파일명 폴백 적용 (정본은 확장자 없는 oroof_active)"
     fi
-    # [ROOF-COMPAT] 구 이름 oralph_active(.json) 도 인식 — 신 이름 파일이 없을 때만 채택
-    OLD_FLAG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/oralph_active"
-    if [ ! -f "${OROOF_FLAG}" ]; then
-      if [ -f "${OLD_FLAG}" ]; then
-        OROOF_FLAG="${OLD_FLAG}"
-        echo "⚠️ [oroof gate] 구 oralph_active 감지 — ROOF-COMPAT 폴백 적용"
-      elif [ -f "${OLD_FLAG}.json" ]; then
-        OROOF_FLAG="${OLD_FLAG}.json"
-        echo "⚠️ [oroof gate] 구 oralph_active.json 감지 — ROOF-COMPAT 폴백 적용"
-      fi
-    fi
 
-    # 1순위: status_has ROOF 검사 (신규 status 파일 기반) — 미양성 시 구 RALPH 토큰도 검사 (ROOF-COMPAT)
+    # 1순위: status_has ROOF 검사 (status 파일 기반)
     # ★[사이클39] bash -c 래핑 필수 — bash_exec 의 셸은 /bin/sh(dash) 다.★
     #   dash 에는 source 가 없어 `source ...; status_has ...` 를 그대로 쓰면
     #   rc=127 로 조용히 죽고 status_has 가 항상 음성이 된다.
-    #   ⇒ status 에 RALPH(현 ROOF) 가 ★실재해도★ ROOF_ACTIVE=false 로 떨어져 검증 루프가 스킵된다.
-    #   (2026-08-26 실측 재현: status=[RALPH] 인데 RALPH_ACTIVE=false)
+    #   ⇒ status 에 루프 토큰이 ★실재해도★ ROOF_ACTIVE=false 로 떨어져 검증 루프가 스킵된다.
+    #   (2026-08-26 실측 재현: status 에 루프 토큰(당시 구 이름)이 있는데 활성 판정=false)
     #   dash 에서는 source 외에 [[ ]] · 배열 · ${PIPESTATUS} · 중괄호확장도 쓸 수 없다.
     ROOF_ACTIVE=false
     OROOF_DATA="{}"
-    if bash -c 'source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/state_machine.sh" 2>/dev/null; status_has "'"${STATUS_FILE}"'" ROOF || status_has "'"${STATUS_FILE}"'" RALPH' 2>/dev/null; then
+    if bash -c 'source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/state_machine.sh" 2>/dev/null; status_has "'"${STATUS_FILE}"'" ROOF' 2>/dev/null; then
       ROOF_ACTIVE=true
-      # status 파일에서 ROOF(또는 구 RALPH) 활성 — oroof_active 파일로 criteria/iter/max 보조 조회
+      # status 파일에서 ROOF 활성 — oroof_active 파일로 criteria/iter/max 보조 조회
       OROOF_DATA=$(cat "${OROOF_FLAG}" 2>/dev/null || echo "{}")
-    # 2순위 폴백: oroof_active 파일 또는 구 oralph_active 파일 (deprecation window — 1주기 한시 운용)
+    # 2순위 폴백: oroof_active 파일
     elif [ -f "${OROOF_FLAG}" ]; then
       ROOF_ACTIVE=true
       OROOF_DATA=$(cat "${OROOF_FLAG}" 2>/dev/null || echo "{}")
-      echo "⚠️ [oroof gate] status=ROOF 미감지, oroof_active(구 oralph_active 포함) 파일로 폴백 (deprecation 경로)"
+      echo "⚠️ [oroof gate] status=ROOF 미감지, oroof_active 파일로 폴백"
     fi
 
     if [ "${ROOF_ACTIVE}" = "true" ]; then
@@ -555,31 +557,35 @@ step8_oroof_gate:
 
   oroof_활성_시_금지:
     - state → IDLE 전환 절대 금지 (FINISH 상태 유지 필수 — FINISH→DEV 재실행 경로 유지)
-    - oroof_active 파일 삭제 금지 (Phase 2 검증 완료 후 oroof가 직접 삭제. 구 oralph_active 도 동일)
-    - ROOF status 토큰 삭제 금지 (oroof가 직접 status_remove ROOF 책임. 구 RALPH 토큰도 동일 — ROOF-COMPAT)
+    - oroof_active 파일 삭제 금지 (Phase 2 검증 완료 후 oroof가 직접 삭제)
+    - ROOF status 토큰 삭제 금지 (oroof가 직접 status_remove ROOF 책임)
 
 step8_peer_finish_notify (동일 프로젝트 타 세션 종료 통지 — 일반 IDLE 전환 분기 직전, ROOF 분기에서는 미발송):
-  적용_조건: status_has ROOF(또는 구 RALPH) 음성 AND oroof_active(또는 구 oralph_active) 없음 (ROOF 중 FINISH 유지 시 오발송 방지). 메인이 수행.
+  적용_조건: status_has ROOF 음성 AND oroof_active 없음 (ROOF 중 FINISH 유지 시 오발송 방지). 메인이 수행.
   순서:
     1. session-env/${UUID}/peer_notified.json 읽기 (없으면 시작 통지 미수행 → 대상 파일이 없거나 비면 생략)
     2. ListAgents 재조회 (시작 후 새로 생긴 세션 포함). 후처리 hook 이 갱신한 자기 세션 session-env/${UUID}/peer_targets.json 을 대상으로 쓴다.
-       파일이 없거나 오래됐으면 재조회한 ListAgents 출력에 ok 스킬과 같은 규칙(정본=활성 로컬 전원, 그 외=같은 프로젝트만, RC·offline·팀원·자기 제외)을 적용해 직접 산출한다.
+       targets 는 같은 프로젝트 세션만이고 다른 프로젝트 세션은 others 필드에 따로 있다.
+       파일이 없거나 오래됐으면 재조회한 ListAgents 출력에 ok 스킬과 같은 규칙(같은 프로젝트만 targets, 다른 프로젝트는 others, RC·offline·팀원·자기 제외)을 적용해 직접 산출한다.
        규칙으로 판별이 안 되는 세션(tmux 밖 등)은 한계 조항대로 처리하고 logs/peer_notify.log 에 1줄 기록한다 (무조건 전체 발송 폴백 금지).
     3. 대상별 SendMessage: "[작업종료][프로젝트:<프로젝트명>] <세션명> 작업 종료 — 변경 파일 N개(상위 10개 나열), 커밋: <해시>"
        타 세션 UUID/team_name/state 포함 금지.
     4. session-env/${UUID}/peer_finish_done 마커 기록
-    5. 머신 간 통지 (ListAgents 통지와 별개로 추가 수행): 프로젝트 INFRA.md 의 INFRA-FIELDS 블록에서 `peer_ssh` 값을 읽는다.
-       - 값이 ssh 별칭이면 3번과 같은 [작업종료] 본문을 stdin 으로 넘겨 `bash <프로젝트 루트>/.claude/scripts/peer_ssh_notify.sh send <peer_ssh값> <프로젝트명> 작업종료` 를 실행한다.
+    5. 영향 통지 (다른 프로젝트 others 와 머신 간 peer_ssh, 3번과 별개로 추가 수행): 이번 사이클 변경 파일 목록(git diff --name-only)을 `lib/peer_impact.py` 에 stdin 으로 넘겨 판정한다.
+       - NONE 이면 others 와 peer_ssh 둘 다 보내지 않고 이 단계를 생략한다.
+       - IMPACT 이면 others 의 각 세션에 "[작업종료][영향][프로젝트:<프로젝트명>]" 로 시작하는 1~2줄(바뀐 공용 자산 종류와 적용 시점)을 SendMessage 로 보낸다. 변경 파일 나열은 하지 않는다.
+       - IMPACT 일 때만 프로젝트 INFRA.md 의 INFRA-FIELDS 블록에서 `peer_ssh` 값을 읽어 머신 간 통지도 한다.
+       - 값이 ssh 별칭이면 위 [작업종료][영향] 본문을 stdin 으로 넘겨 `bash <프로젝트 루트>/.claude/scripts/peer_ssh_notify.sh send <peer_ssh값> <프로젝트명> 작업종료` 를 실행한다.
        - 값이 `outbox` 이면 `bash <프로젝트 루트>/.claude/scripts/peer_ssh_notify.sh send --outbox <프로젝트명> 작업종료` 를 실행한다.
        - 키가 없으면 이 단계를 생략한다.
        - 프로젝트 토큰은 INFRA-FIELDS project 값 그대로 쓴다(파일명 소문자 정규화는 스크립트가 한다).
-       인계 통지([인계] 태그)를 보낼 때도 같은 분기를 쓰며 태그 인자만 `인계` 로 바꾼다. 타 세션 UUID/team_name/state 와 이메일은 포함 금지.
+       인계 통지([인계] 태그)를 보낼 때는 IMPACT 판정과 무관하게 같은 분기를 쓰며 태그 인자만 `인계` 로 바꾼다. 타 세션 UUID/team_name/state 와 이메일은 포함 금지.
        실패(rc≠0 포함)는 logs/peer_notify.log 에 한 줄 기록 후 진행한다 (차단 금지).
     6. 대화 공유: 자동 대화 공유는 기본으로 하지 않는다(2026-11-07 사용자 결정). 대화를 보내려면 사용자가 /osync 를 부른다.
   실패_허용: 실패는 logs/peer_notify.log 에 한 줄 기록 후 계속 진행 (IDLE 전환 차단 금지)
 
 step8_pre_cleanup (L-431 — 잔류 team_name 기반 다음 파이프라인 차단 재발방지 핵심):
-  적용_조건: 일반_종료 진입 직전 (status_has ROOF·구 RALPH 음성 AND oroof_active·구 oralph_active 없음)
+  적용_조건: 일반_종료 진입 직전 (status_has ROOF 음성 AND oroof_active 없음)
   목적: |
     Phase A 가설 (d) 해결 — ofinish가 명시적으로 session-env 하위 team_name 파일 정리 책임을 가져
     이전 _reset_idle 위임 모델의 /resume 시나리오 빈 team_name 잔존 버그 차단.
@@ -649,7 +655,7 @@ step8_pre_cleanup (L-431 — 잔류 team_name 기반 다음 파이프라인 차�
     - unlock(2단계) 전에 copy(1단계) 성공 확인 생략 (copy 실패 시 원본을 unlock하면 증적 없이 보호만 풀림)
 
 step8_pipeline_종료:
-  적용_조건: status_has ROOF·구 RALPH 음성 AND oroof_active·구 oralph_active 파일 없을 때만 (일반 파이프라인 종료)
+  적용_조건: status_has ROOF 음성 AND oroof_active 파일 없을 때만 (일반 파이프라인 종료)
   주의: ntfy 발송(Step 7) + o1/o2 커밋(Step 7.5) + step8_pre_cleanup 완료 후 마지막으로 실행
   문서_갱신_게이트 (O1/O2 — 순서 2 의 IDLE 호출에서 판정, 검토 필수-1):
     - tier 원천: hook 은 Step 0.5 FINISH 진입 때 기록한 session-env/${UUID}/docs_gate_tier 만 읽는다(classification 은 쓰지 않는다).
@@ -661,7 +667,7 @@ step8_pipeline_종료:
   순서:
     1. status_clear (★bash -c 래핑 필수 — bash_exec 셸은 dash 라 source 없이는 rc=127★):
        bash -c 'source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/state_machine.sh"; status_clear "'"${STATUS_FILE}"'"'
-       # ROOF 외 잔류 토큰(PAUSE/ABORT) 정리 — ROOF(구 RALPH)는 oroof 책임이므로 이 시점엔 이미 비워짐
+       # ROOF 외 잔류 토큰(PAUSE/ABORT) 정리 — ROOF 는 oroof 책임이므로 이 시점엔 이미 비워짐
        # ⚠️ 미래핑 시 rc=127 로 조용히 실패하고 PAUSE/ABORT 가 그대로 잔류한다 (2026-08-26 실측)
     2. state → IDLE: mcp__oio__session_state(uuid="${UUID}", key="state", value="IDLE")  ← bash echo 대신 MCP 도구 단독 호출 (필수)
     3. ok_loaded 저장: mcp__oio__session_state(uuid="${UUID}", key="ok_loaded", value="true")  # ok/SKILL.md 세션당_1회_제한 명세
@@ -671,12 +677,74 @@ step8_pipeline_종료:
   금지:
     - echo "IDLE" > state를 bash 체인 내에서 실행 (경합으로 FINISH 잔류 위험)
     - Step 6/7/7.5 이전에 IDLE 전환 (ntfy/커밋이 IDLE 상태로 실행되어 hook 충돌)
-    - oroof 활성 중(ROOF 또는 구 RALPH 양성) status_clear 호출 (ROOF/RALPH 토큰 임의 삭제 금지)
+    - oroof 활성 중(ROOF 양성) status_clear 호출 (ROOF 토큰 임의 삭제 금지)
     - state OK 분기 잔존 (Phase B — stage에서 OK 제거됨, FINISH→IDLE 직선 전이만 허용)
   # ofinish_done 마커는 Step 6에서 미리 생성됨
   # ABORT/PAUSE는 oinit/context_usage_check 별도 책임 — status_clear가 이를 정리하는 부수 효과는 허용
   # state OK 분기는 Phase B 마이그레이션으로 stage에서 제거됨 — DONE→FINISH→IDLE 직선 전이
 
+```
+
+### Step 8.5: 사후 질문 큐 (Step 8 일반 종료 IDLE 직후 — 사용자에게 1건씩 묻기)
+
+작업 중간에는 사용자에게 묻지 않는다는 규칙은 그대로다. 사이클이 끝나 IDLE 이 된 뒤에만 사용자 결정·사용자 직접 조치 항목을 1건씩 묻는다. 큐 파일(`post_questions.json`)이 없고 물을 항목이 없으면 아무것도 바뀌지 않는다(하위 호환).
+
+```yaml
+진입_조건 (모두 충족):
+  - Step 8 일반 종료로 state 가 IDLE 이 되었다 (ROOF 중이거나 autoloop·carryover 이월 중이면 묻지 않는다).
+  - 잔업 0 (미소비 carryover·잔여 phase batch 없음), 살아 있는 팀원 0.
+  - status 에 ABORT·PAUSE·ROOF 없음, 사용자 중단 의사 없음.
+  - 메인 에이전트만 수행한다 (팀원 금지).
+명령_형식: PA='python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/post_ask.py" --session "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}"'
+리터럴_명령: python3 -B <hooks 상위>/scripts/post_ask.py --session <세션> arm / import-next-action / next / record / finalize / disarm 을 쓴다(위 $PA 와 같은 명령이며 post_ask.py arm, post_ask.py next, post_ask.py record, post_ask.py finalize 로 그대로 실행된다). 질문은 AskUserQuestion 1호출 1질문이고 header 사후질문 으로 고정한다.
+절차:
+  1. 무장: $PA arm  (출력 ARMED <arm_id>)
+  1-1. gc 보류 → 정리 후보 (arm 뒤, 인계 가져오기와 같은 단계): `logs/gc_report.json` 의 `gc.held` 가 1건 이상이면 상위 5건을 1항목으로 묶어 post_ask.py add 로 등록한다(`$PA add` 와 같은 명령, N=묶은 건수, `--related-path` 는 건마다 1번씩 절대경로).
+     - `--why-user` 는 `사용자_결정_필요` 만 허용된다(다른 값은 rc 2 거부). title 40자 이하, 배경 80자·경과 40자·선택지 설명 20자·권장 근거 20자 이상이다.
+     - 서술 필드(title·background·progress·question·recommend-reason·선택지 설명)에 내부 코드명(TODO-번호·ADR-번호·REQ-번호·AC-번호·L-번호·F-대문자·odev-번호 같은 팀원명·A1/B2 꼴)을 단독으로 쓰지 않는다(쓰면 rc 2). 선택지 라벨에 `(권장)`·`나중에` 를 직접 쓰지 않는다.
+     ```bash
+     $PA add --kind decision --source ofinish --source-ref gc_held \
+       --title "정리 후보 ${N}건 — 이번 사이클 보류 파일 삭제 여부" \
+       --background "이번 사이클이 만든 파일 가운데 정리 도구가 자동으로 지우지 못하고 보류한 파일이 ${N}건 있습니다. 보류는 이번 사이클이 만들었다고 확정할 근거가 부족하거나 크기·위치 때문에 사람 확인이 필요하다고 판정된 경우입니다. 지우지 않으면 저장소나 프로젝트 폴더에 그대로 남습니다." \
+       --progress "사이클 종료 정리 단계에서 정리 도구를 적용 모드로 실행했고 확실한 군더더기는 이미 지웠으며 보류분만 남았습니다." \
+       --question "보류된 파일 ${N}건을 지금 지울까요, 그대로 둘까요?" \
+       --why-user 사용자_결정_필요 \
+       --related-path "<보류 경로 1 절대경로>" --related-path "<보류 경로 2 절대경로>" \
+       --option "삭제한다::메인이 위 목록의 경로만 하나씩 지우고 결과를 보고합니다" \
+       --option "보존한다::파일을 그대로 두고 다음 사이클 정리 판정에 다시 맡깁니다" \
+       --recommended 보존한다 \
+       --recommend-reason "보류는 근거가 부족한 경우라 사람이 내용을 보기 전에는 남기는 쪽이 안전합니다" \
+       --followup agent \
+       --followup-desc "사용자가 삭제를 고르면 메인이 해당 경로만 mcp__oio__file_delete 로 지운다"
+     ```
+     - 결과: `ADDED Qn`·`DUP Qn` 은 정상이다. rc 2(`REJECTED`/`VIOLATION`)면 stderr 위반 줄을 배너·반환 메시지에 1줄 남기고 큐 없이 진행한다(종료를 막지 않는다).
+  2. 인계 가져오기: next_action.json 이 handoff_kind:"blocked_only" 이면 $PA import-next-action (읽기만 하며 파일은 그대로 둔다).
+     - rc=5 이면 출력된 `NEEDS <원소 id>: <부족 필드>` 마다 메인이 배경·경과·어디서·명령·확인 방법·안 하면·관련 파일 전체경로를 채워
+       `$PA add --kind user_action --source oto_blocked --source-ref <원소 id> ...` 로 보강 등록한다. 조용히 건너뛰지 않는다(보강 필요가 남으면 status·Stop 가드가 막는다).
+     - 메인이 최종 보고의 보류 목록(예 반영 허가 대기)을 갖고 있으면 `$PA add --kind decision ...` 으로 함께 넣는다.
+  3. 1회전 (건마다 반복):
+     a. $PA next → 1행 `[사후질문 큐] 다음 1건: Qn (남은 N건)`, 2행 AskUserQuestion 입력 JSON. rc=4 이면 소진, rc=6 이면 무장 안 됨.
+     b. 배경 전문(background·progress·관련 파일 전체경로)을 대화 텍스트로 먼저 출력한 뒤, 2행 JSON 그대로 AskUserQuestion 을 1회 호출한다(questions 1개, header "사후질문").
+     c. 답을 받으면 $PA record --id Qn --answer <고른 라벨> [--note <자유 답>]. 출력의 `FOLLOWUP Qn: <설명>` 은 후속 작업 목록이 된다.
+     d. 다음 건으로 간다.
+  4. 마무리 확인: $PA finalize [--suggest <단계> --reason <근거 20자+>]
+     - 이번 사이클 답이 1건 이상이면 후속 유무와 무관하게 항상 마무리 확인 질문이 생긴다(후속 작업이 있으면 --suggest·--reason 필수, 단계는 /ok·/o1~/o5·/oto 중 하나). 같은 1회전(3-a~c)으로 묻는다.
+     - 답이 0건이면 `SKIP 이번 사이클 답 0건` 이 나오고 무장이 해제된다. 질문하지 않고 끝낸다.
+     - rc=2 이면 출력된 위반(항목 제목·--reason 보강 필요 등)을 고쳐 다시 실행한다.
+  5. record 출력 처리:
+     - `PROCEED <단계>` → `$PA followups --consume` 후 "🤖 [자율진입] <단계> — 사후 질문 마무리 확인 답 — 중단: Ctrl+C" 를 출력하고 그 단계 스킬을 직접 호출한다(IDLE 이후 새 사이클 진입).
+     - `STAGE_ASK Qm` → 다른 단계 선택 질문이다. 3-a~c 로 이어서 묻는다.
+     - `CLOSE` → 이번 사이클 요약만 남기고 턴을 끝낸다(종료 기록은 record 가 남긴다).
+  6. 무장 해제: 마무리·SKIP·CLOSE 로 자동 해제된다. 그 밖의 이유로 중단하면 $PA disarm --reason "<사유>" 를 실행한다(--reason 필수, 감사 로그).
+
+질문_자족성_규칙 (사용자는 앞 대화를 보지 않았다고 가정한다):
+  - 배경(무슨 작업이었고 왜 이 질문이 생겼는지), 지금까지 경과, 선택지별 결과, 권장 근거, 관련 파일 전체경로를 모두 적는다.
+  - 사용자 직접 조치(user_action)는 무엇을·어디서·정확한 명령·확인 방법·안 하면 생기는 일을 모두 적는다.
+  - 내부 코드명(TODO-NN·F-XXX·ADR-NN 등)은 단독으로 쓰지 않고 괄호로 풀어 쓴다. 예 `TODO-060(격리 프로필 로그인 재측정)`.
+섞지_않음:
+  - 주간 한도 게이트·운영 배포 승인 등 다른 header 의 질문은 먼저 단독으로 처리하고, 사후질문은 그 뒤 별도 호출로 한다. AskUserQuestion 1회에 질문은 1건이다.
+한계:
+  - hook 은 AskUserQuestion 을 띄울 수 없다. Stop 가드는 무장 뒤 물을 항목이 남은 채 턴을 끝내는 것만 차단하며, 질문 실행은 이 절차 준수에 의존한다.
 ```
 
 ---
@@ -707,10 +775,10 @@ Step 3: 잔여 Phase Batch 안전망 (백업 — 주 루프는 ok_pipeline 4.5�
     → "다음 Phase 없음" → Step 4로 진행 (최종 마무리)
 
 Step 4: 임시 파일 삭제
-  CLEANUP_FILES.md 참조 — 4-0a harness_cleanup.py 승격+자기 세션 정리 → 4-0b 죽은 세션 자동 회수(승인 표식 있을 때만) → 4-1 기존 삭제 목록
+  CLEANUP_FILES.md 참조 — 4-0a harness_cleanup.py 승격+자기 세션 정리 → 4-0b 죽은 세션 자동 회수(승인 표식 있을 때만) → 4-0c 저장소 untracked __pycache__ 정리 → 4-0d 이번 사이클 군더더기 gc 적용 → 4-1 기존 삭제 목록 (4-0a 직전에 stage_tmp list 로 임시 폴더 현황 저장)
 
 Step 5: 종료 배너
-  커밋 해시 + 변경 파일 수 + IDLE
+  커밋 해시 + 변경 파일 수 + gc 삭제·격리·보류 건수(보류 상위 5개) + 장부 목록 + 임시 폴더 현황 + IDLE
 
 Step 6: checkpoint 기록 + ofinish_done 마커 생성
   주의: 각 도구를 개별 호출 (bash 체인 금지)
@@ -731,16 +799,15 @@ Step 7.5: o1/o2 경량 커밋 (tier=O1/O2만)
 
 Step 8: oroof gate → pre_cleanup → state → IDLE + 재귀 카운터 정리 (최후 단계 — 절대 이전으로 이동 금지)
   # [oroof gate] IDLE 전환 전에 oroof 활성 여부 확인 (status_has ROOF 우선 → oroof_active 파일 폴백)
-  # [ROOF-COMPAT] 구 RALPH status 토큰과 구 oralph_active(.json) 파일도 함께 인식한다. 구 이름 폴백은 deprecation window 1주기 한시 운용
   # [pre_cleanup] L-431 재발방지 — team_name/classification 명시 삭제 (state IDLE 전환 직전). teams/{name}/ 디렉토리는 미삭제 (v2.1.178+ 자동 정리)
   oroof_gate_확인:
     STATUS_FILE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/status"
     OROOF_FLAG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/oroof_active"
     # [사이클39] 파일명 양쪽 허용 — ${OROOF_FLAG} 부재 시 ${OROOF_FLAG}.json 을 폴백으로 채택
     #   (사이클38 실사고: oto가 .json 으로 써서 폴백이 원리적으로 매칭 불가 → 루프 통째 스킵)
-    # 1순위: status_has ROOF (또는 구 RALPH) (신규 status 파일 기반)
-    # 2순위 폴백: oroof_active·oroof_active.json, 또는 구 oralph_active·oralph_active.json 파일 존재 (deprecation window — 1주기 한시)
-    ROOF_ACTIVE = status_has ROOF(또는 구 RALPH) 양성 OR (oroof_active·oroof_active.json·구 oralph_active·구 oralph_active.json) 파일 존재
+    # 1순위: status_has ROOF (status 파일 기반)
+    # 2순위 폴백: oroof_active·oroof_active.json 파일 존재
+    ROOF_ACTIVE = status_has ROOF 양성 OR (oroof_active·oroof_active.json) 파일 존재
     ROOF_ACTIVE=true_시:
       - IDLE 전환 절대 금지 — state = FINISH 유지
       - ofinish_recurse_count 삭제만 수행
@@ -753,7 +820,7 @@ Step 8: oroof gate → pre_cleanup → state → IDLE + 재귀 카운터 정리 
     ROOF_ACTIVE=false_시 (둘 다 음성):
       - 아래 일반 IDLE 전환 실행
 
-  일반_종료 (status_has ROOF·구 RALPH 음성 AND oroof_active·구 oralph_active 없을 때만):
+  일반_종료 (status_has ROOF 음성 AND oroof_active 없을 때만):
   # [Step 8 pre_cleanup — L-431 재발방지 핵심] state IDLE 전환 직전 오프닝 정리
   pre_cleanup_0. ★agents/ + inboxes 양쪽 base 정리 (F-ROSTER-1 — 2026-09-13 신설)★
     mcp__oio__bash_exec(command='bash -c "export ROSTER_EMIT_TASKSTOP=1; source ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/agent_roster_cleanup.sh; cleanup_agent_roster \"${UUID}\" \"${TEAM_NAME}\""')
@@ -784,7 +851,7 @@ Step 8: oroof gate → pre_cleanup → state → IDLE + 재귀 카운터 정리 
   # ─── 일반_종료 ───
   0. status_clear (★bash -c 래핑 필수 — dash 에는 source 가 없다★):
      bash -c 'source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/state_machine.sh"; status_clear "'"${STATUS_FILE}"'"'
-     # 잔류 토큰(PAUSE/ABORT 등) 정리 — ROOF(구 RALPH)는 이 시점 이미 비워짐 (oroof 책임)
+     # 잔류 토큰(PAUSE/ABORT 등) 정리 — ROOF 는 이 시점 이미 비워짐 (oroof 책임)
   1. mcp__oio__session_state(uuid="${UUID}", key="state", value="IDLE")  ← 단독 호출 필수
      # O1/O2 는 이 호출에서 문서 갱신 게이트가 판정한다(tier 원천은 docs_gate_tier 만 — pre_cleanup_3 이후여도 유효). block 시 FINISH 유지 → Step 7.5 HISTORY 1줄 또는 사유 파일 후 재시도.
   2. mcp__oio__session_state(uuid="${UUID}", key="ok_loaded", value="true")  # ok_loaded 저장 (ok/SKILL.md 세션당_1회_제한 명세)
@@ -800,6 +867,8 @@ Step 8: oroof gate → pre_cleanup → state → IDLE + 재귀 카운터 정리 
            다음 파이프라인이 의도치 않게 자율모드로 동작한다 (양방향 누출 방지).
   # 이 단계가 ofinish의 진짜 마지막. IDLE 전환 후 hook이 새 사용자 입력을 IDLE 모드로 처리.
   # state OK 분기는 Phase B에서 제거됨 — DONE→FINISH→IDLE 직선 전이만 허용
+
+Step 8.5: 사후 질문 큐 (Step 8 일반 종료 IDLE 직후, 잔업 0·팀원 0·ROOF/ABORT/PAUSE 없음일 때만 — 위 "Step 8.5" 절 순서: arm → gc 보류 정리 후보 post_ask.py add → import-next-action → next/AskUserQuestion/record 반복 → finalize → PROCEED/CLOSE)
 
   # [batch_3 placeholder] force_idle_unlock 조건부 내재화 위치 — V2 구현 후 IDLE 고착 재발 시 활성화
 ```
@@ -818,6 +887,7 @@ Step 8: oroof gate → pre_cleanup → state → IDLE + 재귀 카운터 정리 
 팀_정리: ofinish 미수행 — 세션 종료 시 Claude Code 자동 정리 (v2.1.178+). 잔류 pane은 Step 1(oinit) tmux kill-pane 처리.
 통계_파일_없음: "통계 파일 없음" + 스킵
 Git_실패: "커밋 없음" / "변경 파일 없음" 표시
+stale_module_warning: 사이클 중 oio 도구 결과나 팀원 보고에 stale_module_warning 기록이 있으면 Step 5 종료 배너·반환 메시지에 "⚠️ stale_module_warning: <원문>" 1줄과 "재시작은 사용자 판단" 문구를 넣는다. 자동 재시작·kill 금지(타 세션 소유 서버 정지 위험).
 ```
 
 ---

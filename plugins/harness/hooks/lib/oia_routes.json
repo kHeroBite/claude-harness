@@ -1,0 +1,1074 @@
+{
+ "schema": 1,
+ "skeleton": true,
+ "compat_note": "oia 입력 오케스트레이터 라우팅 표(B3 그림자 운전). 판정 의존 파일이므로 변경은 oguard 독립 검증과 routes sha 고정 시험을 거친다(N13). oia_slash_lanes.tsv 는 이 표의 파생본이며 oia_route.py lanes 로만 만든다.",
+ "builtin": [
+  "model",
+  "clear",
+  "compact",
+  "config",
+  "mcp",
+  "resume",
+  "effort",
+  "status",
+  "cost",
+  "context",
+  "help",
+  "login",
+  "logout",
+  "permissions",
+  "hooks",
+  "agents",
+  "memory",
+  "add-dir",
+  "reload-skills",
+  "advisor",
+  "init",
+  "review",
+  "doctor",
+  "bug",
+  "exit",
+  "fast",
+  "plugin",
+  "rewind",
+  "usage",
+  "vim",
+  "theme",
+  "terminal-setup",
+  "export",
+  "ide",
+  "statusline",
+  "upgrade",
+  "release-notes",
+  "pr-comments",
+  "privacy-settings",
+  "security-review",
+  "todos",
+  "output-style",
+  "install-github-app"
+ ],
+ "special_candidates": {
+  "direct": "직접 답변(A, 파일 수정 없는 질의 응답)",
+  "queue": "큐잉(현 사이클 뒤 처리)",
+  "sendmessage": "팀원 위임(B, SendMessage)",
+  "spawn:oi-fix": "수정 명령 팀원(oi-fix-N) spawn",
+  "spawn:oi-qa": "질문 팀원(oi-qa-N) spawn"
+ },
+ "state_candidates": {
+  "IDLE": [
+   "direct",
+   "ok",
+   "o1",
+   "o2",
+   "o3",
+   "o4",
+   "o5"
+  ],
+  "EARLY_TERM": [
+   "direct",
+   "ok",
+   "o1",
+   "o2",
+   "o3",
+   "o4",
+   "o5",
+   "oresume"
+  ],
+  "PLAN": [
+   "direct",
+   "queue",
+   "sendmessage",
+   "spawn:oi-fix",
+   "spawn:oi-qa"
+  ],
+  "DEV": [
+   "direct",
+   "queue",
+   "sendmessage",
+   "spawn:oi-fix",
+   "spawn:oi-qa"
+  ],
+  "TEST": [
+   "direct",
+   "queue",
+   "sendmessage",
+   "spawn:oi-fix",
+   "spawn:oi-qa"
+  ],
+  "DONE": [
+   "direct",
+   "queue",
+   "sendmessage",
+   "spawn:oi-fix",
+   "spawn:oi-qa"
+  ],
+  "FINISH": [
+   "direct",
+   "queue"
+  ],
+  "OTHER": [
+   "direct",
+   "queue",
+   "sendmessage",
+   "spawn:oi-fix",
+   "spawn:oi-qa"
+  ]
+ },
+ "active_states": [
+  "PLAN",
+  "DEV",
+  "TEST",
+  "DONE",
+  "FINISH",
+  "OTHER"
+ ],
+ "g1_policy": {
+  "continuation_skills": [
+   "ok_pipeline"
+  ],
+  "query_subagent_types": [
+   "web-fetch"
+  ]
+ },
+ "active_rule_candidates": [
+  "oshutdown"
+ ],
+ "freetext_rules": [
+  {
+   "id": "change",
+   "pattern": "기능|구현|추가|수정|고쳐|고치|만들|변경|개발|바꿔|\\bfix\\b|implement|\\badd\\b",
+   "candidates": [
+    "ok"
+   ],
+   "reason": "코드·문서 변경 요청 → ok(tier 는 oplan 이 결정)"
+  },
+  {
+   "id": "debug",
+   "pattern": "버그|오류|에러|안 ?돼|안 ?된다|실패|크래시|exception|traceback|디버그|\\berror\\b",
+   "candidates": [
+    "odebug",
+    "ok"
+   ],
+   "reason": "결함 증상 → odebug 또는 ok"
+  },
+  {
+   "id": "improve",
+   "pattern": "리팩토링|리팩터링|정리해|청소|부채|코드 개선|모듈 단순화|중복 제거",
+   "candidates": [
+    "oimprove",
+    "ok"
+   ],
+   "reason": "누적 부채 정리 → oimprove"
+  },
+  {
+   "id": "security",
+   "pattern": "보안|취약점|owasp|stride|security",
+   "candidates": [
+    "ocso"
+   ],
+   "reason": "보안 감사 → ocso"
+  },
+  {
+   "id": "copy",
+   "pattern": "새 프로젝트|신규 프로젝트|프로젝트 (환경|세팅|셋업|구축)|기본 환경 구축",
+   "candidates": [
+    "ocopy"
+   ],
+   "reason": "새 프로젝트 기본 환경 → ocopy"
+  },
+  {
+   "id": "debate",
+   "pattern": "토론|debate|여러 관점|다각도",
+   "candidates": [
+    "okdebate"
+   ],
+   "reason": "토론 계획 → okdebate(oplan_debate 직접 대신 ok 경유)"
+  },
+  {
+   "id": "deep",
+   "pattern": "심층 설계|깊게 설계|deep",
+   "candidates": [
+    "okdeep"
+   ],
+   "reason": "심층 설계 → okdeep(oplan_deep 직접 대신)"
+  },
+  {
+   "id": "consult",
+   "pattern": "codex.{0,10}(협업|같이|함께)|consult|이종 ?ai",
+   "candidates": [
+    "okconsult"
+   ],
+   "reason": "이종 AI 협업 계획 → okconsult(oplan_consult 직접 대신)"
+  },
+  {
+   "id": "repeat",
+   "pattern": "완성될 때까지|없어질 때까지|끝날 때까지|반복",
+   "candidates": [
+    "oroof"
+   ],
+   "reason": "반복 완수 요청 → oroof(CLAUDE.md 반복 작업 규칙)"
+  },
+  {
+   "id": "auto",
+   "pattern": "자율 ?주행|알아서 끝까지|묻지 말고 끝까지",
+   "candidates": [
+    "oto"
+   ],
+   "reason": "자율주행 완주 → oto"
+  },
+  {
+   "id": "opus",
+   "pattern": "opus|오퍼스",
+   "candidates": [
+    "oopus"
+   ],
+   "reason": "모델 지정 위임 → oopus"
+  },
+  {
+   "id": "sonnet",
+   "pattern": "sonnet|소넷",
+   "candidates": [
+    "osonnet"
+   ],
+   "reason": "모델 지정 위임 → osonnet"
+  },
+  {
+   "id": "haiku",
+   "pattern": "haiku|하이쿠",
+   "candidates": [
+    "ohaiku"
+   ],
+   "reason": "모델 지정 위임 → ohaiku"
+  },
+  {
+   "id": "team",
+   "pattern": "팀 ?에이전트로|팀원에게 맡겨",
+   "candidates": [
+    "oteam"
+   ],
+   "reason": "팀에이전트 강제 위임 → oteam"
+  },
+  {
+   "id": "screenshot",
+   "pattern": "스크린샷|화면 (좀 )?봐",
+   "candidates": [
+    "oss"
+   ],
+   "reason": "화면 확인 → oss"
+  },
+  {
+   "id": "disk",
+   "pattern": "디스크|용량 (부족|확보)|저장 공간",
+   "candidates": [
+    "pdisk"
+   ],
+   "reason": "디스크 정리 → pdisk"
+  },
+  {
+   "id": "load",
+   "pattern": "부하|느려|렉 걸|cpu ?100|메모리 부족",
+   "candidates": [
+    "pload"
+   ],
+   "reason": "부하 진단 → pload"
+  },
+  {
+   "id": "retro",
+   "pattern": "회고",
+   "candidates": [
+    "oretro"
+   ],
+   "reason": "주간 회고 → oretro"
+  },
+  {
+   "id": "resume",
+   "pattern": "재개|이어서 (진행|해)",
+   "candidates": [
+    "oresume"
+   ],
+   "reason": "중단 파이프라인 재개 → oresume"
+  },
+  {
+   "id": "shutdown",
+   "pattern": "시스템 ?(종료|셧다운|shutdown)|(OS|운영체제) ?(종료|셧다운|shutdown)|(PC|피시|컴퓨터|노트북)(를|을)? ?(끌|끄|끈|꺼|종료)|재부팅|리부팅|종료 준비|셧다운",
+   "candidates": [
+    "oshutdown"
+   ],
+   "reason": "OS·PC 종료·재부팅 직전 작업 저장 → oshutdown"
+  },
+  {
+   "id": "release",
+   "pattern": "하네스 (배포|올려)|배포본 올려",
+   "candidates": [
+    "oUpload"
+   ],
+   "reason": "하네스 배포 → oUpload"
+  },
+  {
+   "id": "update",
+   "pattern": "하네스 (업데이트|갱신)|최신판",
+   "candidates": [
+    "oUpdate"
+   ],
+   "reason": "하네스 갱신 → oUpdate"
+  },
+  {
+   "id": "role",
+   "pattern": "롤 (지정|변경)|역할 (지정|변경)",
+   "candidates": [
+    "orole"
+   ],
+   "reason": "롤 지정 → orole"
+  },
+  {
+   "id": "oss_github",
+   "pattern": "오픈소스 (업데이트|갱신)|레퍼런스 갱신",
+   "candidates": [
+    "ogithub"
+   ],
+   "reason": "오픈소스 레퍼런스 확인 → ogithub"
+  },
+  {
+   "id": "insight",
+   "pattern": "세션 분석|토큰 최적화|교훈 정리",
+   "candidates": [
+    "oinsights"
+   ],
+   "reason": "세션 메타분석 → oinsights"
+  },
+  {
+   "id": "sync",
+   "pattern": "대화 (동기화|보내)|다른 머신으로 대화",
+   "candidates": [
+    "osync"
+   ],
+   "reason": "대화 동기화 → osync"
+  },
+  {
+   "id": "guard",
+   "pattern": "과차단|가드 (해제|수정)",
+   "candidates": [
+    "oguard"
+   ],
+   "reason": "가드 수정 → oguard"
+  },
+  {
+   "id": "question",
+   "pattern": "[?？]\\s*$|뭐야|왜 |어떻게|알려줘|설명해",
+   "candidates": [
+    "direct"
+   ],
+   "reason": "질문 → 직접 답변"
+  }
+ ],
+ "never_auto": [
+  "ogrill",
+  "oqa",
+  "oplan_debate",
+  "oplan_deep",
+  "oplan_consult",
+  "oia",
+  "ox",
+  "odtgwaiver"
+ ],
+ "direct_map": {
+  "oplan_debate": "okdebate",
+  "oplan_deep": "okdeep",
+  "oplan_consult": "okconsult"
+ },
+ "skills": {
+  "agent_profiles": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "card": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "clone-website": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "domain-context7": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "domain-csharp": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "domain-database": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "domain-fileops": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "domain-winforms": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "fcbuy": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "find-skills": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "git-log": {
+   "arg_kind": "none",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "git-revert": {
+   "arg_kind": "param",
+   "category": "util",
+   "param_grammar": [
+    "[0-9a-f]{7,40}"
+   ],
+   "auto_candidate": false
+  },
+  "goal": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "mcp-builder": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "myBill": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "o1": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": true,
+   "tier": "o1"
+  },
+  "o2": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": true,
+   "tier": "o2"
+  },
+  "o3": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": true,
+   "tier": "o3"
+  },
+  "o4": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": true,
+   "tier": "o4"
+  },
+  "o5": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": true,
+   "tier": "o5"
+  },
+  "oUpdate": {
+   "arg_kind": "param",
+   "category": "util",
+   "param_grammar": [
+    "status",
+    "apply",
+    "(status|apply) v?[0-9][0-9.]*",
+    "v?[0-9][0-9.]*"
+   ],
+   "auto_candidate": true
+  },
+  "oUpload": {
+   "arg_kind": "none",
+   "category": "util",
+   "auto_candidate": true
+  },
+  "oagent": {
+   "arg_kind": "param",
+   "category": "util",
+   "param_grammar": [
+    "--clear",
+    "[^ ]{1,40}"
+   ],
+   "auto_candidate": false
+  },
+  "oweeksession": {
+   "arg_kind": "param",
+   "category": "util",
+   "param_grammar": [
+    "on",
+    "off",
+    "default",
+    "[1-9][0-9]?( [1-9][0-9]?){0,4}"
+   ],
+   "auto_candidate": false
+  },
+  "obr": {
+   "arg_kind": "none",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "obuild": {
+   "arg_kind": "none",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "ocanon": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "oconsult": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": false
+  },
+  "ocontext": {
+   "arg_kind": "none",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "ocopy": {
+   "arg_kind": "none",
+   "category": "util",
+   "auto_candidate": true
+  },
+  "ocso": {
+   "arg_kind": "freetext",
+   "category": "delegate",
+   "auto_candidate": true
+  },
+  "odebate": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": false
+  },
+  "odebug": {
+   "arg_kind": "freetext",
+   "category": "delegate",
+   "auto_candidate": true
+  },
+  "odeep": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": false
+  },
+  "odev": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odev_impact": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odev_lock": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odev_parallel": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odev_review": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odev_simplify": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odone": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odone_cleanup": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odone_docs": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odone_git": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odone_hooks": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odone_lesson": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odone_review": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odone_skills": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "odone_trans": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "ofinish": {
+   "arg_kind": "none",
+   "category": "recovery",
+   "auto_candidate": false
+  },
+  "ogithub": {
+   "arg_kind": "none",
+   "category": "util",
+   "auto_candidate": true
+  },
+  "odtgwaiver": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "ogrill": {
+   "arg_kind": "freetext",
+   "category": "delegate",
+   "auto_candidate": false
+  },
+  "oguard": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": true
+  },
+  "ohaiku": {
+   "arg_kind": "freetext",
+   "category": "delegate",
+   "auto_candidate": true
+  },
+  "oia": {
+   "arg_kind": "self",
+   "category": "self",
+   "auto_candidate": false
+  },
+  "oimprove": {
+   "arg_kind": "freetext",
+   "category": "delegate",
+   "auto_candidate": true
+  },
+  "oinit": {
+   "arg_kind": "none",
+   "category": "recovery",
+   "auto_candidate": false
+  },
+  "oinsights": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": true
+  },
+  "oio": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "ok": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": true,
+   "hint_tier": true
+  },
+  "ok_model": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "ok_pipeline": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "okconsult": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": true
+  },
+  "okdebate": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": true
+  },
+  "okdeep": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": true
+  },
+  "olesson": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "onormal": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": false
+  },
+  "oopus": {
+   "arg_kind": "freetext",
+   "category": "delegate",
+   "auto_candidate": true
+  },
+  "oplan": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": false
+  },
+  "oplan_consult": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "oplan_debate": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "oplan_deep": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "oplan_normal": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "oplan_parallel": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "oplan_research": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "oplan_review": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "oplan_simple": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "oplay_mars": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "opush": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": true
+  },
+  "opw": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "opwb": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "oqa": {
+   "arg_kind": "freetext",
+   "category": "delegate",
+   "auto_candidate": false
+  },
+  "orea": {
+   "arg_kind": "freetext",
+   "category": "delegate",
+   "auto_candidate": true
+  },
+  "orespawn": {
+   "arg_kind": "param",
+   "category": "util",
+   "param_grammar": [
+    "[A-Za-z0-9_#-]{1,64}"
+   ],
+   "auto_candidate": false
+  },
+  "oresume": {
+   "arg_kind": "none",
+   "category": "recovery",
+   "auto_candidate": true
+  },
+  "oretro": {
+   "arg_kind": "param",
+   "category": "util",
+   "param_grammar": [
+    "7d",
+    "14d",
+    "30d",
+    "compare"
+   ],
+   "auto_candidate": true
+  },
+  "orole": {
+   "arg_kind": "param",
+   "category": "util",
+   "param_grammar": [
+    "(all|전체|범용|기본|full|none|plan|기획|설계|문서|요구사항|pm|planner|front|frontend|fe|프론트|프론트엔드|ui|화면|클라이언트|back|backend|be|백엔드|백|서버|api|db|디비|데이터|데이터베이스|data|qa|test|tester|시험|테스트|검증|ops|infra|devops|인프라|배포|운영|빌드|설정|host|호스트|hub|허브)([: ][^ ]+)?"
+   ],
+   "auto_candidate": true
+  },
+  "oroof": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": true
+  },
+  "orun": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "oshutdown": {
+   "arg_kind": "none",
+   "category": "recovery",
+   "auto_candidate": true
+  },
+  "osimple": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": false
+  },
+  "oskill_livecharts2": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "osonnet": {
+   "arg_kind": "freetext",
+   "category": "delegate",
+   "auto_candidate": true
+  },
+  "oss": {
+   "arg_kind": "param",
+   "category": "util",
+   "param_grammar": [
+    "[0-9]+",
+    "@[0-9]+",
+    "[0-9]+-[0-9]+",
+    "all",
+    "clean",
+    "--clip"
+   ],
+   "auto_candidate": true,
+   "freetext_ok": true
+  },
+  "osync": {
+   "arg_kind": "none",
+   "category": "util",
+   "auto_candidate": true
+  },
+  "otask_observer": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "oteam": {
+   "arg_kind": "freetext",
+   "category": "delegate",
+   "auto_candidate": true
+  },
+  "otest": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_build": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_evidence": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_infra": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_log": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_make": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_mobile": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_mobile_emulator": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_mobile_emulator_bg": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_mobile_phone": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_mobileweb": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_playwright": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_playwright_bg": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_run": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_ui": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_ux": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_verify": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_winforms": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "otest_winforms_bg": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  },
+  "oto": {
+   "arg_kind": "pipeline",
+   "category": "pipeline",
+   "auto_candidate": true
+  },
+  "oupgrade": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "ox": {
+   "arg_kind": "bypass",
+   "category": "bypass",
+   "auto_candidate": false
+  },
+  "pdisk": {
+   "arg_kind": "param",
+   "category": "util",
+   "param_grammar": [
+    "[0-9]+([ ,]+[0-9]+)*( --trash)?",
+    "--trash"
+   ],
+   "auto_candidate": true
+  },
+  "playwright-cli": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "pload": {
+   "arg_kind": "param",
+   "category": "util",
+   "param_grammar": [
+    "[0-9]+([ ,]+[0-9]+)*"
+   ],
+   "auto_candidate": true
+  },
+  "pptClone": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "pptColor": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "pptLayout": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "skill-creator": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "stress-agent": {
+   "arg_kind": "freetext",
+   "category": "internal",
+   "auto_candidate": false
+  }
+ }
+}

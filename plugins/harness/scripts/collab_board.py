@@ -7,8 +7,11 @@
 #   collab_board.py list <프로젝트> [--json]
 #   collab_board.py pack <프로젝트> --owner O
 #   collab_board.py ingest <프로젝트> --inbox <jsonl>
-#   collab_board.py scope-check --assign <배정표> --changed <파일|-> [--agent A] [--root R]
-#   collab_board.py assign-lint --assign <배정표> [--max-files 3] [--root R]
+#   collab_board.py scope-check --assign <배정표> --changed <파일|-> [--agent A] [--root R] [--batch ID]
+#   collab_board.py assign-lint --assign <배정표> [--max-files 3] [--root R] [--batch ID]
+#     소유자 중복은 batch(그룹) 안에서만 본다. --batch ID 는 batch<ID> 와 batch<ID>/… 그룹만 점검한다(없으면 FAIL 배치 없음).
+#     --max-files 는 시험 파일(경로 '/tests/' 또는 이름 'test_*')을 뺀 수에 적용, 전체 수 상한은 그 2배(TOO_MANY_TOTAL)
+#     원본 루트 ↔ 그 아래 worktree 1개 짝의 절대경로는 같은 파일로 정규화한다(다른 worktree·다른 저장소는 범위 밖)
 #   공통 선택 인자: --now ISO(시험용 현재 시각), --host H(기본 hostname)
 #
 # 장부 위치: ${COLLAB_BOARD_HOME:-$HOME/.claude}/collab_board/<프로젝트 소문자>.jsonl (append-only, fcntl.flock)
@@ -384,34 +387,110 @@ def load_assign(path):
     if not isinstance(data, dict):
         raise ValueError("배정표 최상위가 객체가 아니다")
 
+    class _Files(list):
+        """배정 파일 목록. explicit = 명시 files 항목 수(files_from 항목 제외)."""
+        explicit = 0
+
+    status_re = re.compile(r"[MADRCUT?]{1,2}\s+(\S.*)")
+
+    def read_files_from(name, path):
+        try:
+            if not isinstance(path, str) or not path.startswith("/"):
+                raise ValueError("절대경로가 아니다: %r" % (path,))
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except (OSError, ValueError) as e:
+            raise ValueError("%s.files_from 읽기 실패: %s" % (name, e))
+        res = []
+        for ln in lines:
+            s = ln.strip()
+            if not s or s.startswith("#"):
+                continue
+            mt = status_re.fullmatch(s)
+            res.append(mt.group(1).strip() if mt else s)
+        return res
+
     def agents_of(d):
         out = {}
+        if isinstance(d, list):  # [{name, files}] 목록은 name 키로 바꾼다
+            d = {x["name"]: x for x in d if isinstance(x, dict) and isinstance(x.get("name"), str)}
+        if not isinstance(d, dict):
+            return out
         for name, v in d.items():
-            if isinstance(v, dict) and "files" in v:
-                fl = v["files"]
-                if not isinstance(fl, list):
-                    raise ValueError("%s.files 가 목록이 아니다" % name)
-                files = []
-                for x in fl:
-                    if isinstance(x, dict):
-                        x = x.get("path")
-                    if not isinstance(x, str):
-                        raise ValueError("%s.files 에 문자열이 아닌 항목" % name)
-                    files.append(x)
+            if isinstance(v, dict) and ("files" in v or "files_from" in v):
+                files = _Files()
+                if "files" in v:
+                    fl = v["files"]
+                    if not isinstance(fl, list):
+                        raise ValueError("%s.files 가 목록이 아니다" % name)
+                    for x in fl:
+                        if isinstance(x, dict):
+                            x = x.get("path")
+                        if not isinstance(x, str):
+                            raise ValueError("%s.files 에 문자열이 아닌 항목" % name)
+                        files.append(x)
+                files.explicit = len(files)
+                if "files_from" in v:
+                    files.extend(read_files_from(name, v["files_from"]))
                 out[name] = files
         return out
+
+    def phase_raw(o):
+        """phase 객체의 배정 원본(file_assignment | agents)을 돌려준다. 없으면 None."""
+        if not isinstance(o, dict):
+            return None
+        fa = o.get("file_assignment")
+        if isinstance(fa, dict):
+            return fa.get("agents") if isinstance(fa.get("agents"), (dict, list)) else fa
+        if isinstance(fa, list):
+            return fa
+        ag = o.get("agents")
+        return ag if isinstance(ag, (dict, list)) else None
+
+    def phase_groups(prefix, phases):
+        res = []
+        for j, ph in enumerate(phases):
+            raw = phase_raw(ph)
+            if raw is not None:
+                nm = ph.get("name", ph.get("phase", j + 1))
+                res.append(("%s%s" % (prefix, nm), agents_of(raw)))
+        return res
+
+    def nested_split(raw):
+        """agents 값이 {batches:{K:{files}}} 인 팀원을 K 별 그룹으로 모은다. (평면 팀원, {K:{팀원:값}})"""
+        flat, nested = {}, {}
+        for name, v in raw.items():
+            if isinstance(v, dict) and isinstance(v.get("batches"), dict):
+                for k, bv in v["batches"].items():
+                    if isinstance(bv, dict):
+                        nested.setdefault(str(k), {})[name] = bv
+            else:
+                flat[name] = v
+        return flat, nested
 
     groups = []
     if isinstance(data.get("batches"), list):
         for i, bt in enumerate(data["batches"]):
-            fa = bt.get("file_assignment") if isinstance(bt, dict) else None
+            if not isinstance(bt, dict):
+                continue
+            bl = "batch%s" % bt.get("batch_id", bt.get("batch", i + 1))
+            fa = bt.get("file_assignment")
             if isinstance(fa, dict):
                 inner = fa.get("agents") if isinstance(fa.get("agents"), dict) else fa
-                groups.append(("batch%s" % (bt.get("batch", i + 1)), agents_of(inner)))
-    elif isinstance(data.get("agents"), dict):
-        groups.append(("main", agents_of(data["agents"])))
+                groups.append((bl, agents_of(inner)))
+            if isinstance(bt.get("phases"), list):
+                groups.extend(phase_groups(bl + "/", bt["phases"]))
     else:
-        groups.append(("main", agents_of(data)))
+        if isinstance(data.get("agents"), dict):
+            flat, nested = nested_split(data["agents"])
+            if flat or not nested:
+                groups.append(("main", agents_of(flat)))
+            for k in sorted(nested, key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else 0, x)):
+                groups.append(("batch%s" % k, agents_of(nested[k])))
+        else:
+            groups.append(("main", agents_of(data)))
+        if isinstance(data.get("phases"), list):
+            groups.extend(phase_groups("phase", data["phases"]))
     if not any(g for _, g in groups):
         raise ValueError("배정표에 에이전트가 없다")
     return data, groups
@@ -426,30 +505,91 @@ def resolve_root(args, data):
     return os.getcwd()
 
 
-def norm_file(p, root):
-    """배정·변경 경로를 root 기준 상대경로로 정규화. (정규화값, 디렉터리 표기 여부)."""
+WT_RE = re.compile(r"^(.*?)/\.claude/worktrees/([^/]+)(?:/(.*))?$")
+
+
+def split_wt(path):
+    """'<원본>/.claude/worktrees/<이름>/<나머지>' 를 (원본 실경로, 이름, 나머지) 로 나눈다. 아니면 None."""
+    mt = WT_RE.match(path)
+    if not mt or not mt.group(1):
+        return None
+    return os.path.realpath(mt.group(1)), mt.group(2), mt.group(3) or ""
+
+
+def wt_name_of(data):
+    """배정표 worktree 필드가 worktree 경로면 그 이름, 아니면 None."""
+    wt = data.get("worktree") if isinstance(data, dict) else None
+    if isinstance(wt, str) and wt.startswith("/"):
+        sp = split_wt(os.path.normpath(wt))
+        if sp:
+            return sp[1]
+    return None
+
+
+def norm_file(p, root, wt_name=None):
+    """배정·변경 경로를 root 기준 상대경로로 정규화. (정규화값, 디렉터리 표기 여부).
+
+    저장소 정규화(ADR-051 계열, F7): '원본 루트 ↔ 그 아래 worktree 1개' 짝만 같은 파일로 본다.
+      root=원본   : path 의 worktree 접두를 벗긴다. 배정표 worktree 이름(wt_name)이 있으면 이름이 같을 때만.
+      root=worktree: path 가 같은 원본 루트 바로 아래(다른 worktree 접두 없음)일 때만 원본 기준 상대경로로 맞춘다.
+      다른 worktree·다른 저장소 경로는 정규화하지 않는다(절대경로 그대로 → OUT_OF_SCOPE).
+    """
     s = p.strip().replace("\\", "/")
     is_dir = s.endswith("/")
     full = s if s.startswith("/") else os.path.join(root, s)
     full = os.path.normpath(full)
     if os.path.isdir(full):
         is_dir = True
+    rroot = os.path.realpath(root)
+    rw = split_wt(rroot)
+    fw = split_wt(full)
+    if rw is None:
+        # root = 원본: 같은 원본 아래 worktree 경로면 접두를 벗긴다
+        if fw and fw[0] == rroot and fw[2] and (wt_name is None or fw[1] == wt_name):
+            return fw[2], is_dir
+    elif rw[2] == "":
+        # root = worktree: 같은 원본 루트 바로 아래(다른 worktree 아님) 경로면 원본 기준으로 맞춘다
+        if fw is None:
+            rfull = os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full))
+            rel0 = os.path.relpath(rfull, rw[0])
+            if not rel0.startswith(".."):
+                return rel0, is_dir
+        elif fw[0] != rw[0] or fw[1] != rw[1]:
+            return full, is_dir  # 다른 worktree·다른 저장소의 사본은 범위 밖
     rel = os.path.relpath(full, root)
     if rel.startswith(".."):
         rel = full  # root 밖은 절대경로 그대로 둔다(배정과 맞을 일이 없다)
     return rel, is_dir
 
 
-def owner_map(groups, root):
-    m, dirs = {}, []
+def is_test_file(p):
+    """시험 파일 = 경로 조각 '/tests/' 또는 파일 이름 'test_*'."""
+    s = "/" + p.strip().replace("\\", "/").lstrip("/")
+    return "/tests/" in s or os.path.basename(s).startswith("test_")
+
+
+def select_batch(groups, batch):
+    """--batch ID 가 있으면 라벨이 batch<ID> 이거나 batch<ID>/ 로 시작하는 그룹만 남긴다. 없으면 None."""
+    if batch is None:
+        return groups
+    key = "batch%s" % batch
+    sel = [(k, g) for k, g in groups if k == key or k.startswith(key + "/")]
+    return sel or None
+
+
+def owner_map(groups, root, wt_name=None):
+    """그룹(batch)별로 파일→소유자 집합을 따로 만든다. (그룹별 map 목록, 디렉터리 배정 목록)"""
+    maps, dirs = [], []
     for _, g in groups:
+        m = {}
         for agent, files in g.items():
             for f in files:
-                rel, is_dir = norm_file(f, root)
+                rel, is_dir = norm_file(f, root, wt_name)
                 if is_dir:
                     dirs.append((agent, f))
                 m.setdefault(rel, set()).add(agent)
-    return m, dirs
+        maps.append(m)
+    return maps, dirs
 
 
 def cmd_scope_check(args):
@@ -458,6 +598,10 @@ def cmd_scope_check(args):
         data, groups = load_assign(args.assign)
     except ValueError as e:
         print("FAIL %s" % e)
+        return 1
+    groups = select_batch(groups, args.batch)
+    if groups is None:
+        print("FAIL 배치 없음 %s" % args.batch)
         return 1
     root = resolve_root(args, data)
     try:
@@ -473,21 +617,33 @@ def cmd_scope_check(args):
     if not changed:
         print("FAIL 변경 목록이 비었다")
         return 1
-    m, dirs = owner_map(groups, root)
+    wt_name = wt_name_of(data)
+    maps, dirs = owner_map(groups, root, wt_name)
     for agent, f in dirs:
         fails.append("DIR_ASSIGN %s %s" % (agent, f))
     for c in changed:
-        rel, is_dir = norm_file(c, root)
+        rel, is_dir = norm_file(c, root, wt_name)
         if is_dir:
             fails.append("DIR_CHANGED %s" % c)
             continue
-        owners = m.get(rel, set())
-        if not owners:
+        # batch 마다 독립 판정한다: 파일이 나타난 그룹 중 하나라도 깨끗하면 통과, 아니면 첫 그룹의 위반을 보고한다
+        hits = [m[rel] for m in maps if rel in m]
+        if not hits:
             fails.append("OUT_OF_SCOPE %s" % rel)
-        elif len(owners) > 1:
-            fails.append("DUP_OWNER %s %s" % (rel, ",".join(sorted(owners))))
-        elif args.agent and args.agent not in owners:
-            fails.append("OTHER_OWNER %s %s" % (rel, next(iter(owners))))
+            continue
+        bad = None
+        for owners in hits:
+            if len(owners) > 1:
+                msg = "DUP_OWNER %s %s" % (rel, ",".join(sorted(owners)))
+            elif args.agent and args.agent not in owners:
+                msg = "OTHER_OWNER %s %s" % (rel, next(iter(owners)))
+            else:
+                bad = None
+                break
+            if bad is None:
+                bad = msg
+        if bad:
+            fails.append(bad)
     for x in fails:
         print("FAIL " + x)
     if fails:
@@ -503,32 +659,44 @@ def cmd_assign_lint(args):
     except ValueError as e:
         print("FAIL %s" % e)
         return 1
+    groups = select_batch(groups, args.batch)
+    if groups is None:
+        print("FAIL 배치 없음 %s" % args.batch)
+        return 1
     root = resolve_root(args, data)
+    wt_name = wt_name_of(data)
     fails = []
-    owners = {}
     total = 0
     for gk, g in groups:
+        owners = {}  # 소유자 중복은 그룹(batch) 안에서만 본다
         for agent, files in g.items():
             if not files:
                 fails.append("EMPTY_FILES %s %s" % (gk, agent))
-            if args.max_files > 0 and len(files) > args.max_files:
-                fails.append("TOO_MANY %s %s %d>%d" % (gk, agent, len(files), args.max_files))
+            if args.max_files > 0:
+                # 상한은 시험 파일을 뺀 수에 적용한다(ADR-051). 무한 증가 방지로 전체 수는 상한의 2배까지.
+                # files_from 항목은 일괄 재생성물이라 세지 않는다(명시 files 만 대상).
+                exp = files[:getattr(files, "explicit", len(files))]
+                n_code = sum(1 for f in exp if f.strip() and not is_test_file(f))
+                if n_code > args.max_files:
+                    fails.append("TOO_MANY %s %s %d>%d" % (gk, agent, n_code, args.max_files))
+                if len(exp) > args.max_files * 2:
+                    fails.append("TOO_MANY_TOTAL %s %s %d>%d" % (gk, agent, len(exp), args.max_files * 2))
             seen_local = set()
             for f in files:
                 total += 1
                 if not f.strip():
                     fails.append("EMPTY_PATH %s %s" % (gk, agent))
                     continue
-                rel, is_dir = norm_file(f, root)
+                rel, is_dir = norm_file(f, root, wt_name)
                 if is_dir:
                     fails.append("DIR_ASSIGN %s %s %s" % (gk, agent, f))
                 if rel in seen_local:
                     fails.append("DUP_IN_AGENT %s %s %s" % (gk, agent, rel))
                 seen_local.add(rel)
                 owners.setdefault(rel, set()).add(agent)
-    for rel, ags in sorted(owners.items()):
-        if len(ags) > 1:
-            fails.append("DUP_OWNER %s %s" % (rel, ",".join(sorted(ags))))
+        for rel, ags in sorted(owners.items()):
+            if len(ags) > 1:
+                fails.append("DUP_OWNER %s %s" % (rel, ",".join(sorted(ags))))
     for x in fails:
         print("FAIL " + x)
     if fails:
@@ -588,11 +756,13 @@ def build_parser():
     sp.add_argument("--changed", required=True)
     sp.add_argument("--agent")
     sp.add_argument("--root")
+    sp.add_argument("--batch")
 
     sp = sub.add_parser("assign-lint")
     sp.add_argument("--assign", required=True)
     sp.add_argument("--max-files", type=int, default=3)
     sp.add_argument("--root")
+    sp.add_argument("--batch")
     return p
 
 

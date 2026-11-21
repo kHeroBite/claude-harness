@@ -23,7 +23,7 @@ oplan_normal은 Step 1~10 전체 실행, Quick/Deep 모드를 자율 판정하�
 
 ```yaml
 사용자_직접_호출 (/onormal 슬래시 명령):
-  판단_기준: system-reminder에 `💬 [IDLE 직접처리]` 또는 `⚡ [슬래시 명령] oi 바이패스 — /onormal` 컨텍스트
+  판단_기준: system-reminder에 `💬 [IDLE 직접처리]` 또는 `⚡ [슬래시 명령] 라우팅 바이패스 — /onormal` 컨텍스트
   동작: 팀에이전트 spawn (아래 직접_호출_절차)
 
 내부_호출 (다른 스킬에서 Skill('onormal') 호출):

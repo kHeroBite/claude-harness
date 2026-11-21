@@ -1,6 +1,6 @@
 ---
 name: ogrill
-description: 사용자가 모호한 큰 작업 요청 시 사용. 소크라테스식 인터뷰로 목표/범위/제약/완료기준/열린질문 5축 명확화. AskUserQuestion으로 한 번에 하나씩 직렬 질문. 4행 템플릿(현재이해/막힌결정/추천답안/질문)으로 사용자 인지부하 최소화. ointaug 다음, oplan 이전 선택적 호출. 트리거 키워드 — '모호', '뭔가 만들어줘', '~~ 좀 해줘', 큰 작업이지만 요구사항 흐릿할 때. Auto-activates when ambiguous large task is requested with unclear requirements (trigger words include 모호, 뭔가, 좀 해줘).
+description: 사용자가 모호한 큰 작업 요청 시 사용. 소크라테스식 인터뷰로 목표/범위/제약/완료기준/열린질문 5축 명확화. AskUserQuestion으로 한 번에 하나씩 직렬 질문. 4행 템플릿(현재이해/막힌결정/추천답안/질문)으로 사용자 인지부하 최소화. oia 다음, oplan 이전 선택적 호출.
 invocation:
   user_callable: true
   pipeline_callable: true
@@ -144,6 +144,32 @@ Step_6_5축_충족_종료:
     2. 열린 질문 (후속 결정 항목)
     3. 권장 다음 단계 (oplan/odev/직접답변)
   전달: oplan 호출 시 입력으로 사용
+```
+
+---
+
+## 원함 vs 당위 구분 질문 (interview-me 차용)
+
+사용자가 실제로 원하는 것과 원해야 한다고 생각하는 것이 섞인 요청을 가려내는 보조 질문이다. 4행 템플릿·1회 1질문 규약은 그대로 지킨다.
+
+```yaml
+판정_신호:
+  - 답변이나 요청에 당위·정당화 어휘가 있고 목표 축이 아직 불명확하다.
+  - 어휘 예시는 "~해야 해서", "다들 그렇게 하니까", "보기 좋으려고", "원래 이렇게 하는 거라" 이다.
+
+질문_문구_예시 (4행 템플릿의 "질문" 행에 넣는다):
+  - "정당화할 필요가 없다면 실제로 무엇을 원하나요?"
+  - "누가 검토하지 않는다면 어떤 결과를 고르시겠습니까?"
+
+추천답안_행: 원함 해석과 당위 해석을 짧게 병기한다. 추측이면 "추정"이라고 표기한다.
+
+적용_제한:
+  - 목표 축을 묻는 회차에서만 쓴다.
+  - 인터뷰 1회당 최대 1번만 쓴다.
+  - 숫자 확신도와 95% 종료 판정은 도입하지 않는다.
+
+기록: 구분된 결과는 종료 요약의 목표 줄에 "실제 원함" 1문장으로 반영한다.
+출처: addyosmani/agent-skills interview-me (근거 문서는 ${HARNESS_HOME:-$HOME/.harness}/current/docs/research/reverse-prompting-interview-me-2026-11-20.md).
 ```
 
 ---
@@ -331,6 +357,7 @@ label_options:
 
 5축_빠른_평가 (각 축은 채워짐/빈칸 이진 판정):
   목표 (Goal):         "무엇을 달성?" — 1문장 요약 가능한가?
+                       (당위형 표현뿐이고 실제 원함·이유가 안 드러나면 빈칸 — oplan/SKILL.md 당위형_목표_빈칸_규칙과 동일)
   범위 (Scope):        "포함/제외 항목?" — Out of scope 명시되었는가?
   제약 (Constraints):  "어떤 것을 깨면 안 되나?" — 기술/시간/호환성?
   완료기준 (Done):     "어떻게 완료 확인?" — 체크 가능한가?
@@ -342,6 +369,7 @@ label_options:
   - 사용자 명시 "바로 진행" / "ogrill 건너뛰기" / "묻지 말고"
   - 이미 ogrill 5축 결과를 이전 메시지에서 제공한 케이스
   - tier ≤ o2 (소규모 작업은 인터뷰 비용이 작업 비용 초과)
+  - 자율모드 세션 (auto 플래그·oto): 호출하지 않고 가장 보수적인 해석으로 진행, 근거 1줄 기록
 
 호출_타이밍 (oplan 계열 스킬별):
   oplan*:    Phase A(의도분석) 진입 전
@@ -358,4 +386,4 @@ label_options:
 - **grill-me** (mattpocock, MIT) — https://github.com/mattpocock/skills
   - 차용: 결정 트리 분기 컨셉 (질문 폭격 X, 우리 환경에 맞춰 직렬화 재설계)
 
-본 ogrill 스킬은 위 두 출처에서 영감을 받았으나, 한국어 환경 + 우리 o시리즈 파이프라인(ointaug → ogrill → oplan)에 통합 재설계된 새로운 작품이다. 본 프로젝트 라이선스를 따른다. 라이선스 전문 및 차용 범위는 [LICENSE-NOTICE.md](./LICENSE-NOTICE.md) 참조.
+본 ogrill 스킬은 위 두 출처에서 영감을 받았으나, 한국어 환경 + 우리 o시리즈 파이프라인(oia → ogrill → oplan)에 통합 재설계된 새로운 작품이다. 본 프로젝트 라이선스를 따른다. 라이선스 전문 및 차용 범위는 [LICENSE-NOTICE.md](./LICENSE-NOTICE.md) 참조.

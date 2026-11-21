@@ -1,5 +1,5 @@
 #!/bin/bash
-# ui_test_guard.sh — XAML/Designer.cs 수정 시 otestuiwinforms 강제 검증 (대상: 프로젝트 루트 INFRA.md 의 INFRA-FIELDS ui_test: true)
+# ui_test_guard.sh — XAML/Designer.cs 수정 시 WinForms UI 시험(otest_winforms_bg) 강제 검증 (대상: 프로젝트 루트 INFRA.md 의 INFRA-FIELDS ui_test: true)
 # PreToolUse: SendMessage hook — otest 완료 보고 차단
 
 # 내부 오류 발생 시 안전하게 allow로 종료
@@ -129,9 +129,9 @@ for sd in "${SESSION_DIR_CANDIDATES[@]}"; do
 done
 
 if [ "$UITEST_OK" -eq 0 ]; then
-  echo '{"decision":"block","reason":"🚫 XAML/Designer.cs 수정 감지. otestuiwinforms 미실행 — 완료 보고 차단. 증거 파일 없음. otestuiwinforms 먼저 실행 후 재시도하세요."}' | tee /dev/stderr
+  echo '{"decision":"block","reason":"🚫 XAML/Designer.cs 수정 감지. WinForms UI 시험(otest_winforms_bg) 미실행 — 완료 보고 차단. 증거 파일 없음. otest_winforms_bg 먼저 실행 후 재시도하세요."}' | tee /dev/stderr
   exit 2
 fi
 
-echo "✅ [ui_test_guard] otestuiwinforms 실행 확인됨 → 완료 보고 허용"
+echo "✅ [ui_test_guard] WinForms UI 시험(otest_winforms_bg) 실행 확인됨 → 완료 보고 허용"
 exit 0

@@ -82,6 +82,30 @@ odone_cleanup 담당:
 시점: odone 마지막 (Lock 해제 후)
 ```
 
+### 9. 이번 사이클 군더더기 gc dry-run 보고 (변경 0 — 보고 전용)
+
+```yaml
+목적: 이번 사이클이 새로 만든 미추적 군더더기(판 사본·임시·로그·재생성물)를 ofinish 적용 전에 미리 보여 준다.
+명령: mcp__oio__bash_exec(command='python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py --scope gc --uuid ${UUID} --project "<프로젝트 루트>" --budget 20 --fail-open', timeout_ms=40000)
+  - --apply 를 붙이지 않는다(dry-run 은 파일 시스템을 바꾸지 않는다). 이 단계에서 삭제·이동은 0건이다.
+  - 이 시점 state 는 DONE 이라 출력에 "gc blocked: in_progress(state=DONE)" 이 보여도 정상이다. 후보 판정은 그대로 계산된다.
+  - 상세 JSON: $HOME/.claude/session-env/${UUID}/logs/gc_report.json (gc.deleted·gc.quarantined·gc.held 각 항목 path·reason)
+출력_읽기: 요약줄 "GC deleted=N quarantined=N held=N" 의 N 이 삭제·격리·보류 후보 건수다.
+보고: odone 결과에 "gc 후보 삭제 N / 격리 N / 보류 N" 1줄과 보류 상위 5개 경로·사유를 적는다(보류 = 판단 불가라 사람이 봐야 하는 항목).
+  후보가 의도한 산출물이면 지금 커밋 대상에 넣거나 test_root·tools_root 로 옮긴다(ocanon 보존 판정). 그대로 두면 ofinish Step 4-0d 가 같은 판정을 다시 돌려 적용한다.
+장부_미등록_주의: 장부 hook(PostToolUse_file_ledger.sh)이 settings.json 에 등록되기 전에는 장부가 비어 있어 처리 대상이 0건이다. "GC deleted=0 quarantined=0 held=0" 은 정상이며 오류가 아니다.
+fail-open: 스크립트 부재·rc≠0·timeout 은 기록만 하고 다음 단계로 진행한다(odone 을 막지 않는다).
+```
+
+### 임시 파일 위치 (work/tmp — done 단계)
+
+```yaml
+규칙: 정리 중 필요한 임시 파일(스크립트·결과·임시 로그)은 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" ensure done --uuid ${UUID}` 가 돌려준 `work/tmp/done` 에만 둔다. 저장소·프로젝트 루트·`/mnt/c` 에 만들지 않는다.
+  - 재사용할 시험 자산만 test_root 로 승격한다.
+  - `stage_tmp.py clean done` 은 쓰지 않아도 된다. 사이클 끝 ofinish 4-0a 가 `work/` 를 통째 정리한다.
+  - 저장소 안에서 임시 파일을 발견하면 위 9번 gc dry-run 결과와 함께 보고한다(삭제하지 않는다).
+```
+
 ## odone_cleanup ↔ ofinish 책임 분리 (M-12)
 
 ```yaml

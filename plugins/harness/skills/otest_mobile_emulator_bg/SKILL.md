@@ -27,9 +27,9 @@ invocation:
 ## 1. 기동 (창 없이)
 
 ```bash
-# 필수 플래그: -no-window -no-audio -no-boot-anim  (권장: -no-snapshot-save, -memory 4096 이상)
+# 필수 플래그: -no-window -no-audio -no-boot-anim -no-snapshot  (권장: -memory 4096 이상)
 setsid nohup "$EMULATOR" -avd "$AVD" -port 5554 -memory 4096 \
-  -no-window -no-audio -no-boot-anim -no-snapshot-save \
+  -no-window -no-audio -no-boot-anim -no-snapshot \
   > "$OUT/emu_5554.log" 2>&1 < /dev/null &
 SERIAL=emulator-5554
 "$ADB" -s "$SERIAL" wait-for-device
@@ -40,6 +40,7 @@ for i in $(seq 1 16); do
 done
 ```
 
+- **`-no-snapshot` 은 필수다.** 스냅샷 자동 불러오기와 저장을 모두 꺼서 매번 콜드 부팅한다. `-no-snapshot-save` 는 저장만 끄고 불러오기는 막지 못하므로 대신 쓰지 않는다. 스냅샷(`snapshots/` 아래 ram.img 등)은 수 GB 씩 쌓여 디스크를 채우고, 이전 상태를 불러오면 재현성도 깨진다.
 - `otest_mobile_emulator/scripts/avd_boot.sh <AVD> 5554 4096` 은 기본이 헤드리스(`-no-window -no-audio`)다. 창 모드는 첫 인자 `--windowed` 로만 켜며 4절 조건을 만족할 때만 쓴다.
 - emulator 를 직접 부를 때 `-no-window` 가 없으면 `PreToolUse_oio_bash_emulator_headless_guard.sh` hook 이 차단한다(`-list-avds`·`-version`·`adb emu kill` 은 제외). 4절 허용 조건이 성립하면 리드가 세션 마커 `emulator_windowed_ok` 를 둔다.
 - 백그라운드 분리는 `setsid nohup … &` 로 한다. 도구의 run_in_background 에 의존하지 않고, 폴링 한 번이 90초를 넘지 않게 나눈다(셸 도구 시간 제한).
@@ -102,13 +103,34 @@ A emu kill                                  # 내가 띄운 AVD 만 (다른 세�
 - 시험 데이터는 표식(꼬리표)으로 만들고 끝에 삭제해 잔여 0 을 실측한다(`otest_mobile` 규칙). 운영 DB에 닿는 시험은 스냅샷→표식→삭제→전후 동일 실측.
 - 임시 파일(`/sdcard/ui.xml` 등)과 `$OUT` 의 대용량 캡처는 증거로 필요한 것만 남긴다.
 
+### 5-1. 종료 후 스냅샷·임시 AVD 정리 (필수)
+
+에뮬을 종료(`adb devices` 에서 사라짐 확인)한 뒤 아래를 순서대로 한다. 대상은 **이번 시험에서 내가 기동했거나 만든 AVD** 뿐이다.
+
+```bash
+AVD_DIR="$AVD_HOME/$AVD.avd"                 # AVD 홈은 ANDROID_AVD_HOME 또는 INFRA.md 값
+# ① 스냅샷 하위 항목만 삭제(snapshots 폴더 자체·userdata·config 는 유지)
+[ -d "$AVD_DIR/snapshots" ] && [ ! -L "$AVD_DIR/snapshots" ] && find "$AVD_DIR/snapshots" -mindepth 1 -delete
+# ② 종료 시 스냅샷 저장 끔 보장
+Q="$AVD_DIR/quickbootChoice.ini"
+if grep -q '^saveOnExit' "$Q" 2>/dev/null; then sed -i 's/^saveOnExit.*/saveOnExit = false/' "$Q"; else echo 'saveOnExit = false' >> "$Q"; fi
+grep -q '^saveOnExit = false' "$Q" && echo "saveOnExit=false 확인"
+```
+
+1. **스냅샷 삭제**: 기동한 AVD 의 `snapshots/` 하위 항목을 지운다. AVD 폴더·`userdata-qemu.img`·`config.ini` 는 지우지 않는다. `snapshots` 가 심볼릭링크면 따라가지 않고 건너뛴다.
+2. **임시 AVD 삭제**: 시험용으로 `avdmanager create avd` 한 임시 AVD 는 시험이 끝나면 `avdmanager delete avd -n <이름>` 으로 지운다(만든 쪽이 지운다). 증거에 생성·삭제를 함께 적는다.
+3. **saveOnExit 보장**: 남겨 두는 AVD 의 `quickbootChoice.ini` 는 `saveOnExit = false` 여야 한다(위 명령). 수정 뒤 값을 다시 읽어 확인한다.
+4. **영속 AVD 보존 표식**: 재생성 비용(시스템 이미지 다운로드 등)이 커서 남겨 두는 시험용 AVD 는 폴더에 `.harness_owned` 파일(비어 있지 않은 한 줄 — 소유 스크립트·생성일)을 둔다. 하네스 정리 장치는 이 표식이 있는 AVD 의 `snapshots/` 만 지울 수 있다고 판단한다.
+5. **사용자 AVD 는 절대 대상이 아니다**: 사용자가 Android Studio 등으로 만든 AVD(사용자 홈의 `.android/avd` 아래, 표식 없음)는 스냅샷·설정을 포함해 어떤 것도 지우거나 고치지 않는다. 쌓인 것이 보이면 보고만 한다.
+6. **누적분 점검**: 놓친 스냅샷은 하네스 정리 스크립트로 점검한다. `python3 -B <하네스 루트>/.claude/scripts/harness_cleanup.py --scope emulator` 는 기본이 dry-run(보고만)이며, `--avd-home <경로>` 로 AVD 홈을 지정할 수 있다. 실제 삭제는 `--apply` 를 붙일 때만 일어나고, 표식 있는 AVD 의 `snapshots/` 하위 항목만, 에뮬 실행 중이 아닐 때만 지운다.
+
 ## 6. 폴백
 
 | 상황 | 처리 |
 |---|---|
 | 실기기 연결됨 | 기본 라우팅대로 `otest_mobile_phone` (이 스킬은 실기기 부재 시·에뮬 전용 항목) |
 | 실기기 없음 | 이 스킬로 헤드리스 에뮬 |
-| 헤드리스 부팅 실패 | `-gpu swiftshader_indirect`, 메모리 상향, 콜드 부팅(-no-snapshot-load) 순 재시도 → 로그·횟수 기록 |
+| 헤드리스 부팅 실패 | `-gpu swiftshader_indirect`, 메모리 상향, 콜드 부팅(-no-snapshot 유지 확인) 순 재시도 → 로그·횟수 기록 |
 | 그래도 실패 | 사유를 증거에 기록하고 해당 모바일 항목을 **PARTIAL** 로 보고(사용자 요청이 없는 한 창 모드로 내려가지 않는다. 필요 시 4절 절차로 리드에 에스컬레이션) |
 
 ## 절대 금지
@@ -118,3 +140,5 @@ A emu kill                                  # 내가 띄운 AVD 만 (다른 세�
 3. 내가 띄우지 않은 에뮬 종료
 4. `cmd.exe /c start`·`powershell Start-Process` 로 emulator 기동
 5. 헤드리스 실패 사실을 기록하지 않고 창 모드로 전환
+6. `-no-snapshot` 없이 에뮬 기동(`-no-snapshot-save` 단독 포함)
+7. 종료 후 5-1절 정리(스냅샷·임시 AVD·saveOnExit) 생략, 사용자 AVD 수정·삭제

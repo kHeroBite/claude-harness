@@ -125,6 +125,13 @@ _mirror_file_strict() {
     _mf_dst=$(_mirror_peer_path "$_mf_src") || return 1
     [ -n "$_mf_dst" ] || return 1
 
+    # ★L-1566 samefile 가드★ — 두 base 가 심링크로 같은 폴더면 반대편 경로가 원본 자신이다.
+    #   그대로 복사하면 자기 자신을 tmp→mv 로 갈아 끼우게 되므로(동시 쓰기와 겹치면 한 세대 유실),
+    #   이미 같은 파일이면 복제할 것이 없다고 보고 성공(멱등)으로 끝낸다.
+    if [ -e "$_mf_dst" ] && [ "$_mf_src" -ef "$_mf_dst" ]; then
+        return 0
+    fi
+
     _mf_dstdir=$(dirname "$_mf_dst")
     mkdir -p "$_mf_dstdir" 2>/dev/null || return 4
 

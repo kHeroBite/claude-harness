@@ -59,7 +59,7 @@
 # 2) 는 계약 파일 상이를 계속 fail-closed 로 막아 그대로 지킨다(lib spu_classify).
 # 3) 은 자기 세션 한정이면 세션 격리 §(a) 위반이 아니다.
 # ⇒ 계약 파일 상이가 없을 때만 lib 단일화를 예산 안에서 1회 시도하고, 그 밖은 종전대로 차단한다.
-# 복구 수단(ointaug·oi·oinit·ofinish·oresume 등)까지 막아 사람 없이 못 빠져나가던 교착을 없애려는 조치다.
+# 복구 수단(oia·oinit·ofinish·oresume 등)까지 막아 사람 없이 못 빠져나가던 교착을 없애려는 조치다.
 #
 # ── ★이 게이트가 못 잡는 것★ (사이클40 A2 교훈 — 반드시 읽어라) ──────────
 #  A. ★두 경로가 둘 다 없는 경우★ — 통과시킨다.
@@ -128,7 +128,8 @@ _STOP_ACTIVE=$(echo "$INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null)
 [ "$_STOP_ACTIVE" = "true" ] && exit 0
 
 # 검사 대상 = 파이프라인 진입 스킬. PreToolUse_Skill_ointaug_gate.sh 의 F-INTAUG-1 case 집합과 같아야 한다.
-# oi 는 넣지 않는다 — oi 대기 중에는 Skill('oi') 가 유일한 통과 경로이므로 막으면 복구할 길이 없다.
+# oqa 는 넣지 않는다 — 수동 질답 스킬이라 파이프라인 진입 스킬이 아니다.
+# oia 도 넣지 않는다 — 입구 스킬(활성 상태 라우팅 포함)이라 막으면 복구할 길이 없다(Skill_gate 의 F-INTAUG-1 case 도 같다).
 _ENTRY_SKILLS="ok|oto|oroof|oralph|o1|o2|o3|o4|o5|okconsult|okdebate|okdeep|odeep|oconsult|odebate|oplan|onormal|osimple"
 _SKILL=$(printf '%s' "$INPUT" | jq -r '(.tool_input.skill // .tool_input.skill_name // empty)' 2>/dev/null)
 _SKILL="${_SKILL##*:}"  # 플러그인 접두사(harness:ok → ok) 정규화
@@ -319,7 +320,7 @@ ${_HEAL_NOTE}
   사이클41 부터 auto 여부와 무관하게 상시 탐지합니다. 지금 잡는 편이 낫습니다.
 
 해소 절차 (이번 호출은 계약 파일을 덮어쓰지 않았습니다. 정본을 판단해 맞추십시오):
-  1) ointaug·oi 대기 중이면 Skill('ointaug')·Skill('oi') 를 먼저 호출합니다(이 hook 이 막지 않습니다).
+  1) 입력 확장·라우팅 대기 중이면 Skill('oia') 를 먼저 호출합니다(이 hook 이 막지 않습니다).
   2) 어느 쪽이 정본인지 확인합니다. 원칙상 \$CLAUDE_CONFIG_DIR 쪽이 정본입니다
      (스킬 문서가 모두 \${CLAUDE_CONFIG_DIR:-\$HOME/.claude} 를 씁니다).
      HOME 쪽이 정본이면 source 와 destination 을 바꿉니다.

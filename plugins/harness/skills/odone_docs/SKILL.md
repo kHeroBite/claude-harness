@@ -143,6 +143,7 @@ pending_items 처리:
 HISTORY.md:
   조건: 항상 (매 작업, 예외 없음)
   내용: 날짜, 작업 내용, 변경 파일, 커밋 해시
+  해시_시점 (L-1653): push 가 rebase 하면 해시가 바뀐다. 문서·주석의 커밋 해시는 push 뒤 값으로 적고, push 전에 적었으면 push 직후 `git log` 로 대조해 일괄 정정한다.
 
 PROJECT.md:
   조건: 아래 중 하나라도 해당하면 필수 반영
@@ -217,6 +218,7 @@ plan_root: <루트>/.claude/docs_gate.json 의 canon.plan_root > 기본값 plan
   4. 감사:
      - python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/plan_audit.py --project <git 루트> 를 실행한다.
      - rc=0 이어야 한다. rc=1(오류)이면 원인을 고치고 다시 돌린다. rc=2 는 plan root·index.json 부재이므로 1단계를 다시 확인한다.
+     - rc=3(판정불가)은 오류는 없지만 감사 상한에 닿아 일부 파일을 생략했다는 뜻이다. `--max-seconds`·`--max-files` 를 올려 다시 돌리고, 그래도 3 이면 판정 불가로 보고한다. 통과로 처리하지 않는다.
      - 경고(판 사본·고아·생성물·대체됨 미정리·이유 칸 공란)는 이번에 고치거나 `todo` 에 정리 항목으로 올린다.
 금지:
   - 반영 예정이 `해당 없음` 인데 형식만 맞추려고 문서를 새로 만드는 것
@@ -269,7 +271,7 @@ plan_root: <루트>/.claude/docs_gate.json 의 canon.plan_root > 기본값 plan
 - [ ] 프로세스/규칙 변경이 있었으면 CLAUDE.md 업데이트됨
 - [ ] INFRA.md — 서버·포트·빌드/배포 명령·계정·테스트 역량 변경이 있었으면 반영됨 (커밋 금지 확인)
 - [ ] docs-map.md — md 추가·이동·보관이 있었으면 반영됨
-- [ ] (O3~O5) 정본 반영 — plan root 부재 시 `plan_init.py` 로 생성, `반영 예정` 대조·ADR·색인·WBS·일정 갱신, `plan_audit.py --project <git 루트>` rc=0
+- [ ] (O3~O5) 정본 반영 — plan root 부재 시 `plan_init.py` 로 생성, `반영 예정` 대조·ADR·색인·WBS·일정 갱신, `plan_audit.py --project <git 루트>` rc=0 (rc=3 은 판정불가이므로 통과가 아니다)
 - [ ] `python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/md_audit.py --project <git 루트>` rc=0 (고아·깨진 참조 0)
 - [ ] settings.json에 등록된 hook 파일이 실제로 모두 존재하는지 확인 (L-052)
 ```

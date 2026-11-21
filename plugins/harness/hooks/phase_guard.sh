@@ -99,8 +99,8 @@ _mirror_delete "${SESSION_DIR}/oi_pending"
 
 # ok 호출 시 상태 관리 (기존 ok_activate.sh 기능 흡수)
 case "$SKILL_NAME" in
-  oi)
-    # oi 실행 완료 → oi_routed 마커 생성 (타임스탬프 기록 — TTL 10초 기반, race condition 방지)
+  oia)  # 레거시 oi·oqa 라우터 별칭 수용 제거(TODO-057, 2026-11-13) — oi_routed 는 판정에 쓰지 않는 구 마커
+    # oia(입력 라우팅) 실행 완료 → oi_routed 마커 생성 (타임스탬프 기록 — TTL 10초 기반, race condition 방지)
     echo "$(date +%s)" > "${SESSION_DIR}/oi_routed"
     _mirror_file "${SESSION_DIR}/oi_routed"
     ;;

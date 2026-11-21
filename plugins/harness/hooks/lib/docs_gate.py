@@ -180,9 +180,9 @@ def 기준_커밋(root, session_dir, pst):
     return None, ""
 
 
-def 변경_집합(root, base, pst):
-    """[(상태문자, 경로)] — R 은 새 경로, 미추적은 A."""
-    out = git(root, "diff", "--name-status", "-z", "-M", base)
+def 변경_집합(root, base, pst, 끝=None, 미추적=True):
+    """[(상태문자, 경로)] — R 은 새 경로, 미추적은 A. 끝(커밋)을 주면 base..끝 커밋분만, 미추적=False 면 미추적 생략."""
+    out = git(root, "diff", "--name-status", "-z", "-M", base, *([끝] if 끝 else []))
     if out is None:
         return None
     toks = out.split("\0")
@@ -204,7 +204,7 @@ def 변경_집합(root, base, pst):
                 break
             결과.append((c, toks[i + 1]))
             i += 2
-    unt = git(root, "ls-files", "-o", "--exclude-standard", "-z")
+    unt = git(root, "ls-files", "-o", "--exclude-standard", "-z") if 미추적 else None
     if unt:
         for p in unt.split("\0"):
             if not p:
@@ -214,6 +214,143 @@ def 변경_집합(root, base, pst):
                     결과.append(("A", p))
             except OSError:
                 continue
+    return 결과
+
+
+def _자기_장부_경로(session_dir, pst):
+    """[F-DOCS-WT 2026-11-19] 자기 세션 장부(file_ledger/ledger.1.jsonl·ledger.jsonl)의 이번 사이클(ts >= pst) 기록 경로 realpath 집합.
+
+    읽는 규칙은 file_ledger.load_entries 와 같다(빈 줄·손상 줄·path 비문자열·ts 비숫자는 건너뛴다). 절대경로만 센다.
+    장부가 없으면 빈 집합이고, 그러면 worktree 소유 증명이 실패해 종전(원본 단독) 판정이 된다.
+    """
+    결과 = set()
+    if not session_dir:
+        return 결과
+    for 이름 in ("ledger.1.jsonl", "ledger.jsonl"):
+        try:
+            with open(os.path.join(session_dir, "file_ledger", 이름), encoding="utf-8", errors="replace") as fh:
+                for 줄 in fh:
+                    줄 = 줄.strip()
+                    if not 줄:
+                        continue
+                    try:
+                        e = json.loads(줄)
+                    except ValueError:
+                        continue
+                    if not isinstance(e, dict) or not isinstance(e.get("path"), str) or not e["path"].startswith("/"):
+                        continue
+                    try:
+                        ts = float(e.get("ts"))
+                    except (TypeError, ValueError):
+                        continue
+                    if ts < pst:
+                        continue
+                    결과.add(os.path.realpath(e["path"]))
+        except OSError:
+            continue
+    return 결과
+
+
+def _하위인가(경로, 폴더):
+    return 경로 == 폴더 or 경로.startswith(폴더 + os.sep)
+
+
+def _worktree_거부_사유(w, root_main, 장부):
+    """[F-DOCS-WT] 후보 worktree w(realpath)를 판정 저장소로 채택해도 되는가. None=채택, 아니면 거부 사유 토큰.
+
+    4중 검증: toplevel 일치 · git-common-dir 이 원본과 같음 · 원본 worktree list 등록 · 자기 장부에 그 하위 쓰기 기록.
+    원본 자신(self)과 없는 경로(missing)도 거부한다.
+    """
+    if not os.path.isdir(w):
+        return "missing"
+    top = git(w, "rev-parse", "--show-toplevel")
+    if not top or os.path.realpath(top.strip()) != w:
+        return "toplevel"
+    공통 = [git(d, "rev-parse", "--path-format=absolute", "--git-common-dir") for d in (w, root_main)]
+    if not all(공통) or os.path.realpath(공통[0].strip()) != os.path.realpath(공통[1].strip()):
+        return "common_dir"
+    등록 = set()
+    for 줄 in (git(root_main, "worktree", "list", "--porcelain") or "").splitlines():
+        if 줄.startswith("worktree "):
+            등록.add(os.path.realpath(줄[len("worktree "):]))
+    if w not in 등록:
+        return "unregistered"
+    if w == os.path.realpath(root_main):
+        return "self"
+    if not any(_하위인가(p, w) for p in 장부):
+        return "no_ledger"
+    return None
+
+
+def _세션_worktree_선택(session_dir, root_main, 장부):
+    """[F-DOCS-WT] 세션 worktrees.json 에서 main_root 가 원본과 같은 항목을 4중 검증해 통과한 첫 worktree(realpath)를 돌려준다.
+
+    없거나 모두 거부되면 None(종전 원본 단독 판정 — 더 엄격한 쪽). 거부마다 WT_REJECT, 끝에 ROOT_SELECT 1줄을 남긴다.
+    """
+    rm = os.path.realpath(root_main)
+    f = os.path.join(session_dir, "worktrees.json") if session_dir else ""
+    if not f or not os.path.isfile(f):
+        로그(session_dir, "ROOT_SELECT main=%s wt=- reason=no_worktrees_json" % rm)
+        return None
+    try:
+        with open(f, encoding="utf-8") as fh:
+            j = json.load(fh)
+    except (OSError, ValueError):
+        로그(session_dir, "WT_REJECT parse wt=-")
+        로그(session_dir, "ROOT_SELECT main=%s wt=- reason=parse" % rm)
+        return None
+    후보 = []
+    if isinstance(j, dict):
+        for v in j.values():
+            if not isinstance(v, dict):
+                continue
+            w, m = v.get("worktree"), v.get("main_root")
+            if isinstance(w, str) and isinstance(m, str) and w.startswith("/") and os.path.realpath(m) == rm:
+                w = os.path.realpath(w)
+                if w not in 후보:
+                    후보.append(w)
+    사유 = "no_entry"
+    for w in 후보:
+        사유 = _worktree_거부_사유(w, rm, 장부)
+        if 사유 is None:
+            로그(session_dir, "ROOT_SELECT main=%s wt=%s reason=verified" % (rm, w))
+            return w
+        로그(session_dir, "WT_REJECT %s wt=%s" % (사유, w))
+    로그(session_dir, "ROOT_SELECT main=%s wt=- reason=%s" % (rm, 사유))
+    return None
+
+
+def _원본_추가분(root_main, session_dir, pst, 장부):
+    """[F-DOCS-WT] worktree 채택 시 원본에서 더할 변경. 실패하면 None(호출자가 종전 원본 단독 판정으로 되돌린다).
+
+    - 원본 미커밋분 전부(git diff HEAD + 사이클 시작 이후 미추적). 장부와 무관하다 — 셸·codex 처럼 장부에 남지 않는 수정도 잡는다.
+    - 원본 커밋분(base_main..HEAD) 중 자기 장부 이번 사이클 경로와 realpath 가 일치하는 것만. 다른 세션 커밋은 빠진다.
+    """
+    미커밋 = 변경_집합(root_main, "HEAD", pst)
+    if 미커밋 is None:
+        return None
+    base_main, _출처 = 기준_커밋(root_main, session_dir, pst)
+    if not base_main:
+        return None
+    커밋분 = 변경_집합(root_main, base_main, pst, 끝="HEAD", 미추적=False)
+    if 커밋분 is None:
+        return None
+    rm = os.path.realpath(root_main)
+    대조 = [(st, p) for st, p in 커밋분 if os.path.realpath(os.path.join(rm, p)) in 장부]
+    로그(session_dir, "MAIN_UNCOMMITTED n=%d" % len(미커밋))
+    로그(session_dir, "LEDGER_MAIN n=%d" % len(대조))
+    return 미커밋 + 대조
+
+
+def _경로_합집합(*목록들):
+    """[(상태, 경로)] 목록들을 경로 기준으로 합친다(먼저 나온 상태 유지)."""
+    본, 결과 = set(), []
+    for 목록 in 목록들:
+        for st, p in 목록:
+            if p in 본:
+                continue
+            본.add(p)
+            결과.append((st, p))
     return 결과
 
 
@@ -383,6 +520,8 @@ def _문서경로형(토큰):
         return False
     if "://" in 토큰:  # URL 은 문서 경로가 아니다
         return False
+    if any(c in 토큰 for c in "<>{}*?$"):  # 자리표시·글로브·변수 토큰(예: work/tmp/<단계>)은 문서 경로가 아니다
+        return False
     if 토큰.startswith("/") and "/" not in 토큰[1:] and "." not in 토큰[1:]:
         return False  # '/oUpload' 같은 슬래시 명령
     if "/" in 토큰:
@@ -449,6 +588,47 @@ def 반영_예정_추출(계획서):
     return None
 
 
+def _외부_경로_갱신됨(root, e, pst, session_dir):
+    """[F-DOCS-EXT 2026-11-14] '반영 예정' 의 외부 경로(cwd 저장소 밖 절대경로)가 이번 사이클에 갱신됐는가.
+
+    인정 조건(전부 충족): 원문이 '/' 로 시작하는 절대경로 · 경로 구간에 '..' 없음 · 원문 경로가 root 밖 · 실존하는 일반 파일 ·
+    realpath 가 cwd 저장소(root) 밖 · 그 파일이 속한 git 저장소가 있고 toplevel·공통 git 디렉터리가 root 와 다름 ·
+    그 저장소의 추적 파일 · 작업트리 변경이 있거나 사이클 시작(pst) 이후 커밋이 그 파일을 건드림.
+    상대경로·'..' 탈출·디렉터리·저장소 밖 파일·미추적 파일·이전 사이클 갱신은 종전대로 누락이다.
+    """
+    if not isinstance(e, str) or not e.startswith("/") or ".." in e.split("/"):
+        return False
+    rr = os.path.realpath(root)
+    for 기준 in {rr, os.path.normpath(root)}:
+        ap = os.path.normpath(e)
+        if ap == 기준 or ap.startswith(기준 + os.sep):
+            return False  # 저장소 안 원문 경로(심볼릭 링크로 외부를 가리켜도)는 외부 경로가 아니다
+    rp = os.path.realpath(e)
+    if not os.path.isfile(rp):
+        return False
+    if rp == rr or rp.startswith(rr + os.sep):
+        return False  # 같은 저장소 안은 기존 상대경로 대조 몫이다(이 함수 범위 밖)
+    top = git(os.path.dirname(rp), "rev-parse", "--show-toplevel")
+    if not top or not top.strip():
+        return False
+    et = os.path.realpath(top.strip())
+    if et == rr:
+        return False
+    공통 = [git(d, "rev-parse", "--path-format=absolute", "--git-common-dir") for d in (rr, et)]
+    if not all(공통) or os.path.realpath(공통[0].strip()) == os.path.realpath(공통[1].strip()):
+        return False  # 같은 저장소의 다른 worktree 는 외부 저장소가 아니다
+    rel = os.path.relpath(rp, et)
+    if rel.startswith(".."):
+        return False
+    if git(et, "ls-files", "--error-unmatch", "--", rel) is None:
+        return False
+    갱신 = bool((git(et, "status", "--porcelain", "--", rel) or "").strip()) or \
+        bool((git(et, "log", "-1", "--format=%H", "--since=@%d" % pst, "--", rel) or "").strip())
+    if 갱신:
+        로그(session_dir, "PLAN_EXTERNAL_ACCEPTED path=%s repo=%s" % (rp, et))
+    return 갱신
+
+
 def 실효_모드(모드, phase):
     if 모드 == "tier":
         return "block" if phase == "finish" else "warn"
@@ -496,12 +676,27 @@ def 판정(session_dir, cwd, phase):
     pst = 사이클_시작_시각(session_dir)
     if pst is None:
         return 통과("NO_PST", "[docs_gate] 사이클 시작 시각 파일이 없어 문서 갱신 판정을 건너뜁니다.")
+    # [F-DOCS-WT 2026-11-19] 세션 worktree 는 4중 검증을 통과할 때만 판정 저장소로 쓰고,
+    # 원본은 미커밋분 전부 + 커밋분 중 자기 장부 대조분을 더한다. 어느 단계든 실패하면 종전(원본 단독) 판정이다.
+    root_main = root
+    장부 = _자기_장부_경로(session_dir, pst)
+    root_wt = _세션_worktree_선택(session_dir, root_main, 장부)
+    원본_추가 = []
+    if root_wt:
+        원본_추가 = _원본_추가분(root_main, session_dir, pst, 장부)
+        if 원본_추가 is None:
+            로그(session_dir, "WT_REJECT main_diff_fail wt=%s" % root_wt)
+            root_wt, 원본_추가 = None, []
+        else:
+            root = root_wt
     base, base_src = 기준_커밋(root, session_dir, pst)
     if not base:
         return 통과("NO_BASE", "[docs_gate] 사이클 기준 커밋을 찾지 못해 문서 갱신 판정을 건너뜁니다.")
     변경 = 변경_집합(root, base, pst)
     if 변경 is None:
         return 통과("GIT_DIFF_FAIL", "[docs_gate] git diff 실패로 문서 갱신 판정을 건너뜁니다.")
+    if 원본_추가:
+        변경 = _경로_합집합(변경, 원본_추가)
     code, schema, structural, 전체 = 분류(변경, 프로젝트)
     결과.update(code=code, schema=schema, structural=structural)
 
@@ -552,7 +747,9 @@ def 판정(session_dir, cwd, phase):
         if 예정 and 예정[0] == "none":
             로그(session_dir, "PLAN_NONE_DECLARED 사유=%s 계획서=%s" % (예정[1], 계획서))
         if 예정 and 예정[0] == "paths":
-            누락 = [e for e in 예정[1] if not any(p == e or p.startswith(e + "/") for p in 전체)]
+            # [F-DOCS-EXT 2026-11-14] 외부 저장소 정본 절대경로는 좁은 조건(_외부_경로_갱신됨)에서만 갱신으로 인정한다
+            누락 = [e for e in 예정[1] if not any(p == e or p.startswith(e + "/") for p in 전체)
+                    and not _외부_경로_갱신됨(root, e, pst, session_dir)]
             if 누락:
                 plan_위반 = (누락, "[docs_gate] 계획서 `반영 예정` 문서 %d개(%s)가 이번 사이클에 갱신되지 않았습니다(<표시>). 계획서: %s"
                             % (len(누락), 줄임(누락), 계획서))

@@ -1,6 +1,6 @@
 ---
 name: domain-database
-description: "Database schema migration using MCP MySQL tools. Auto-activates when: creating/modifying tables, altering columns, managing indexes, migrating data, UTF-8 encoding issues. 데이터베이스 스키마 변경, 테이블 생성/수정, 컬럼 추가/삭제, 인덱스 관리, 마이그레이션 작업 시 자동 활성화. (project)"
+description: "Database schema migration using MCP MySQL tools. (project)"
 invocation:
   user_callable: false
   pipeline_callable: true

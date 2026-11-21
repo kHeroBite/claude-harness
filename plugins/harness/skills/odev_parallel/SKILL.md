@@ -1,6 +1,6 @@
 ---
 name: odev_parallel
-description: "병렬 구현 디스패치. 서브/팀에이전트 생성, 파일 할당, 에이전트 관리. Auto-activates when: parallel development, multiple files."
+description: "병렬 구현 디스패치. 서브/팀에이전트 생성, 파일 할당, 에이전트 관리."
 invocation:
   user_callable: false
   pipeline_callable: true

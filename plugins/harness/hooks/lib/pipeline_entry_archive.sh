@@ -17,10 +17,17 @@
 # 이 라이브러리가 검사하는 스킵 조건 (rc=1, 로그 1줄):
 #   - UUID 형식 아님 (경로 탈출 방지)
 #   - 대상 base 디렉토리 없음
-#   - status 에 ROOF(구 RALPH — ROOF-COMPAT(deprecation window 1주기)) — oroof 루프 재진입은 진행 중 사이클의 evidence 를 써야 한다
+#   - status 에 ROOF — oroof 루프 재진입은 진행 중 사이클의 evidence 를 써야 한다
+#       단 첫 진입(current_iteration 전부 0 + 이전 사이클 없음/완료)은 스킵하지 않고 보관한다(로그 태그 ROOF_FIRST_ENTRY).
 #   - R4: evidence/ok_started 있음 + ofinish_done·ofinish_cleanup_done 없음 + stale 아님 → 정상 종료되지 않은 사이클
 #         같은 base 의 ok_started 가 ofinish_done 보다 엄격히 새것이면 오래된 완료 표식으로 보고 미완료 취급한다(결함3 GF).
 #         stale 판정: 4번째 인자(0|1)가 주어지면 그것을, 없으면 각 base state 줄의 stale_ 유무를 본다.
+#   - 예외 ROOF_NEW_CONV: evidence/ok_conv_id 와 현재 conv_id 가 둘 다 conv_<숫자> 꼴이고 다르면 새 요청이다 → ROOF·R4 스킵을 넘어 보관한다.
+#         ok_conv_id 가 없는 옛 세션은 종전 규칙을 따른다(하위 호환).
+#
+# 보관 단계 보존 규칙(CONV-KEEP, 2026-11-11 (3c)): plans/acceptance_criteria.json·plans/phase_batches.json 의 최상위 conv_id 가
+#   현재 conv_id 와 같고, 그 파일이 완료 표식(evidence/ofinish_done·ofinish_cleanup_done)보다 새것이면 이번 사이클 산출물로 보고 옮기지 않는다.
+#   (phase_batches.json 을 남기면 .phase_batches.written·current_phase_batch 도 함께 남긴다.) conv_id 가 없거나 다르면 종전대로 옮긴다.
 #
 # 스킵 경로(ROOF·미완료)에서도 세션 루트 acceptance_criteria.json 만은 보관한다(로그 태그 ROOT_AC_ARCHIVED).
 # 보관 대상 (각 base 마다, 같은 상대 경로로 이동):
@@ -106,6 +113,28 @@ EOF_PEA
   return 0
 }
 
+# conv_<숫자> 꼴 값 1줄 읽기 (아니면 빈값, rc 1)
+_pea_conv_read() {
+  local _v=""
+  [ -f "$1" ] || return 1
+  IFS= read -r _v < "$1" 2>/dev/null || [ -n "$_v" ] || return 1
+  printf '%s' "$_v" | grep -qE '^conv_[0-9]+$' || return 1
+  printf '%s' "$_v"
+}
+
+# CONV-KEEP 판정: $1=base $2=상대경로(json) $3=현재 conv. 최상위 conv_id 가 같고 완료 표식보다 새것이면 rc 0(보존).
+_pea_keep_same_conv() {
+  local _d="$1" _f="${1}/${2}" _cur="$3" _c="" _fin
+  [ -n "$_cur" ] && [ -f "$_f" ] || return 1
+  _c=$(jq -r 'if type=="object" then (.conv_id // empty) else empty end' "$_f" 2>/dev/null) || return 1
+  [ "$_c" = "$_cur" ] || return 1
+  for _fin in "${_d}/evidence/ofinish_done" "${_d}/evidence/ofinish_cleanup_done"; do
+    [ -e "$_fin" ] || continue
+    [ "$_f" -nt "$_fin" ] || return 1   # 완료 표식 이후에 쓰이지 않았으면 끝난 사이클 산출물(autoloop 등 같은 conv 연속 사이클)
+  done
+  return 0
+}
+
 pea_archive() {
   _PEA_UUID="${1:-}"; _PEA_VIA="${2:-unknown}"; _PEA_VALUE="${3:-PLAN}"
   local _stale_hint="${4:-}"
@@ -120,8 +149,7 @@ pea_archive() {
       _states="${_states}${_states:+,}${_first:-empty}"
       case "$_line" in *stale_*) _stale=1 ;; esac
     fi
-    # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정)
-    if [ -f "${_d}/status" ] && grep -qE 'ROOF|RALPH' "${_d}/status" 2>/dev/null; then _roof=1; fi
+    if [ -f "${_d}/status" ] && grep -q 'ROOF' "${_d}/status" 2>/dev/null; then _roof=1; fi
     [ -e "${_d}/evidence/ok_started" ] && _has_start=1
     # 결함3(GF): ok_started 가 ofinish_done|cleanup_done 보다 ★엄격히 새것이면★ 오래된 완료 표식으로 보고 미완료 취급한다.
     #   (동시각 tie 는 종전대로 완료 — 정상 흐름은 ofinish_done 이 ok_started 보다 항상 나중이고 ext4 mtime 이 jiffy 단위라 tie 는 시험 시드에서만 난다.)
@@ -141,43 +169,94 @@ $_PEA_DIRS
 EOF_PEA
   case "$_stale_hint" in 0|1) _stale="$_stale_hint" ;; esac
 
+  # ROOF_NEW_CONV ((3b) 2026-11-11): conv_id 는 IDLE 입력(_reset_idle)·슬래시 직접 진입(UserPromptSubmit)에서만 새로 발급되고
+  #   활성 파이프라인 중에는 유지된다. 진입 표식의 conv(ok_conv_id)와 현재 conv 가 다르면 루프 재진입이 아니라 새 요청이다.
+  local _conv_new=0 _conv_prev="" _conv_cur="" _cp _cc
+  while IFS= read -r _d; do
+    [ -n "$_d" ] || continue
+    _cp=$(_pea_conv_read "${_d}/evidence/ok_conv_id") || continue
+    _cc=$(_pea_conv_read "${_d}/conv_id") || continue
+    if [ "$_cp" != "$_cc" ]; then _conv_new=1; _conv_prev="$_cp"; _conv_cur="$_cc"; fi
+  done <<EOF_PEA
+$_PEA_DIRS
+EOF_PEA
+  if [ "$_conv_new" -eq 1 ]; then
+    _pea_log "ROOF_NEW_CONV prev=${_conv_prev} cur=${_conv_cur} states=${_states:-absent}"
+    _roof=0
+  fi
+
+  # ROOF 첫 진입(odev-16 (6)): 모든 base 의 oroof_active(.json) current_iteration 이 전부 0 이고
+  #   이전 사이클이 없거나(ok_started 없음) 정상 완료(_has_fin=1·_unfin=0)면 루프 재진입이 아니라 첫 진입이다 → 정상 보관 경로.
+  #   /oroof 본래 경로와 oto carryover 진입(B4 가 iteration 0 으로 되돌림)이 여기에 든다. goal.json·oroof_active·consumed_carryover 는 보관 대상이 아니다.
+  #   파일 없음·파싱 실패·1 이상·미완료 사이클은 종전 ROOF_SKIP(보수).
+  if [ "$_roof" -eq 1 ]; then
+    local _it_seen=0 _it_bad=0 _it_f _it_v
+    while IFS= read -r _d; do
+      [ -n "$_d" ] || continue
+      for _it_f in "${_d}/oroof_active" "${_d}/oroof_active.json"; do
+        [ -f "$_it_f" ] || continue
+        _it_v=$(grep -oE '"current_iteration"[[:space:]]*:[[:space:]]*[0-9]+' "$_it_f" 2>/dev/null | head -n1 | grep -oE '[0-9]+$')
+        case "$_it_v" in
+          0) _it_seen=1 ;;
+          *) _it_bad=1 ;;   # 빈값(파싱 실패)·1 이상
+        esac
+      done
+    done <<EOF_PEA
+$_PEA_DIRS
+EOF_PEA
+    if [ "$_it_seen" -eq 1 ] && [ "$_it_bad" -eq 0 ] \
+       && { [ "$_has_start" -eq 0 ] || { [ "$_has_fin" -eq 1 ] && [ "$_unfin" -eq 0 ]; }; }; then
+      _pea_log "ROOF_FIRST_ENTRY states=${_states:-absent}"
+      _roof=0
+    fi
+  fi
   if [ "$_roof" -eq 1 ]; then
     _pea_root_ac_sweep
-    _pea_log "RALPH_SKIP states=${_states:-absent}"  # ROOF-COMPAT(deprecation window 1주기 — 로그 태그 RALPH_SKIP 은 소비자 호환 유지)
+    _pea_log "ROOF_SKIP states=${_states:-absent}"
     return 1
   fi
   # R4: 미완료 사이클 보호
-  if [ "$_has_start" -eq 1 ] && { [ "$_has_fin" -eq 0 ] || [ "$_unfin" -eq 1 ]; } && [ "$_stale" -eq 0 ]; then
+  if [ "$_conv_new" -eq 0 ] && [ "$_has_start" -eq 1 ] && { [ "$_has_fin" -eq 0 ] || [ "$_unfin" -eq 1 ]; } && [ "$_stale" -eq 0 ]; then
     _pea_root_ac_sweep
     _pea_log "SKIPPED_UNFINISHED states=${_states:-absent}"
     return 1
   fi
 
-  local _TS _dest _moved _e _ts _ref
+  local _TS _dest _moved _e _ts _ref _cur _keep_ac _keep_pb _kept
   _TS="$(date '+%Y%m%dT%H%M%S')-$$"
   while IFS= read -r _d; do
     [ -n "$_d" ] || continue
     _dest="${_d}/logs/prev_cycle/${_TS}"
     _moved=""
     _ref=$(_pea_bound "$_d") || _ref=""
+    # CONV-KEEP ((3c)): evidence(완료 표식)를 옮기기 전에 판정한다.
+    _cur=$(_pea_conv_read "${_d}/conv_id") || _cur=""
+    _keep_ac=0; _keep_pb=0
+    _pea_keep_same_conv "$_d" "plans/acceptance_criteria.json" "$_cur" && _keep_ac=1
+    _pea_keep_same_conv "$_d" "plans/phase_batches.json" "$_cur" && _keep_pb=1
+    _kept=""
+    [ "$_keep_ac" -eq 1 ] && _kept="plans/acceptance_criteria.json"
+    [ "$_keep_pb" -eq 1 ] && _kept="${_kept}${_kept:+,}plans/phase_batches.json"
     if [ -d "${_d}/evidence" ]; then
       for _e in "${_d}/evidence"/* "${_d}/evidence"/.[!.]* "${_d}/evidence"/..?*; do
         [ -e "$_e" ] || [ -L "$_e" ] || continue
         _pea_mv "$_d" "$_dest" "evidence/$(basename "$_e")"
       done
     fi
-    _pea_mv "$_d" "$_dest" ".phase_batches.written"
-    _pea_mv "$_d" "$_dest" "plans/phase_batches.json"
-    _pea_mv "$_d" "$_dest" "current_phase_batch"
-    _pea_mv "$_d" "$_dest" "plans/acceptance_criteria.json"
+    if [ "$_keep_pb" -eq 0 ]; then
+      _pea_mv "$_d" "$_dest" ".phase_batches.written"
+      _pea_mv "$_d" "$_dest" "plans/phase_batches.json"
+      _pea_mv "$_d" "$_dest" "current_phase_batch"
+    fi
+    [ "$_keep_ac" -eq 1 ] || _pea_mv "$_d" "$_dest" "plans/acceptance_criteria.json"
     _pea_mv "$_d" "$_dest" "acceptance_criteria.json"   # 결함2(GF): 세션 루트 AC — 루트·plans 불일치(CRITERIA_SOURCE_CONFLICT) 방지
     _pea_mv "$_d" "$_dest" "plans/ac_edit_approval.json"   # c215: 지난 사이클 미소비 AC 편집 승인 마커가 새 사이클 AC 편집을 통과시키지 않게 보관
     _ts=$(date '+%Y-%m-%dT%H:%M:%S%z')
     mkdir -p "${_d}/logs" 2>/dev/null
     if [ -n "$_moved" ]; then
-      echo "${_ts} uuid=${_PEA_UUID} value=${_PEA_VALUE} via=${_PEA_VIA} MOVED dest=logs/prev_cycle/${_TS} files=${_moved}" >> "${_d}/logs/pipeline_entry_reset.log" 2>/dev/null || true
+      echo "${_ts} uuid=${_PEA_UUID} value=${_PEA_VALUE} via=${_PEA_VIA} MOVED dest=logs/prev_cycle/${_TS} files=${_moved}${_kept:+ kept_same_conv=${_kept}}" >> "${_d}/logs/pipeline_entry_reset.log" 2>/dev/null || true
     else
-      echo "${_ts} uuid=${_PEA_UUID} value=${_PEA_VALUE} via=${_PEA_VIA} NOTHING_TO_MOVE" >> "${_d}/logs/pipeline_entry_reset.log" 2>/dev/null || true
+      echo "${_ts} uuid=${_PEA_UUID} value=${_PEA_VALUE} via=${_PEA_VIA} NOTHING_TO_MOVE${_kept:+ kept_same_conv=${_kept}}" >> "${_d}/logs/pipeline_entry_reset.log" 2>/dev/null || true
     fi
   done <<EOF_PEA
 $_PEA_DIRS
@@ -187,7 +266,7 @@ EOF_PEA
 
 # 진입 표식: evidence/ok_started·pipeline_start_time(epoch) 기록 + heartbeat touch (모든 base)
 pea_stamp() {
-  local _u="${1:-}" _now _d _ref _t
+  local _u="${1:-}" _now _d _ref _t _c
   printf '%s' "$_u" | grep -qE '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || return 1
   _pea_dirs "$_u" || return 1
   _now="${PEA_NOW:-$(date +%s)}"
@@ -203,7 +282,10 @@ pea_stamp() {
     echo "$_t" > "${_d}/evidence/ok_started" 2>/dev/null || true
     echo "$_t" > "${_d}/pipeline_start_time" 2>/dev/null || true
     touch "${_d}/heartbeat" 2>/dev/null || true
+    # (3b) 진입 conv 기록 — 다음 진입에서 ROOF_NEW_CONV 판정 근거. conv_<숫자> 꼴일 때만.
+    _c=$(_pea_conv_read "${_d}/conv_id") && echo "$_c" > "${_d}/evidence/ok_conv_id" 2>/dev/null || true
     touch "${_d}/plan_entry_mark" 2>/dev/null || true  # D5 — Stop 가드5. session_state 자기전이가 state mtime 을 밀어도 이번 사이클 진입을 증명한다.
+    [ -z "${PEA_NOW:-}" ] && [ -n "${_ref:-}" ] && touch -r "$_ref" "${_d}/evidence/ok_started" "${_d}/pipeline_start_time" "${_d}/plan_entry_mark" 2>/dev/null || true  # [CLK] 슬래시 선기록 경계(state)와 같은 시계 원천
   done <<EOF_PEA
 $_PEA_DIRS
 EOF_PEA

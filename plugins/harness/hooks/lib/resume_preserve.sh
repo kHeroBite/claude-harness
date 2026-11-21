@@ -14,8 +14,7 @@
 #   - 시험 주입: RP_BOOT_ID(boot_id 대체), RP_NOW(현재 epoch 대체).
 
 # 보존 대상 — 다섯 정리 지점이 지우거나 덮어쓰는 메타 파일 전부
-# ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정): oroof_active 와 구 oralph_active 를 모두 보존한다
-RP_FILES="state classification entry_tier status team_name conv_id goal.json auto oroof_active oroof_active.json oralph_active oralph_active.json route_decision pipeline_uuid rollback_hash"
+RP_FILES="state classification entry_tier status team_name conv_id goal.json auto oroof_active oroof_active.json route_decision pipeline_uuid rollback_hash"
 RP_KEEP=5
 
 # JSON 문자열 이스케이프(역슬래시·따옴표·제어문자 제거)

@@ -1,6 +1,6 @@
 ---
 name: domain-csharp
-description: "C# 코드 품질 분석 + 리팩토링 통합. 코드 구조/복잡도/성능/메모리/스레드/보안 분석, 코딩 표준 검증, 안전한 리팩토링 기법. Auto-activates when: code review, quality assurance, refactoring, complexity evaluation, performance optimization, memory leak detection."
+description: "C# 코드 품질 분석 + 리팩토링 통합. 코드 구조/복잡도/성능/메모리/스레드/보안 분석, 코딩 표준 검증, 안전한 리팩토링 기법."
 invocation:
   user_callable: false
   pipeline_callable: true

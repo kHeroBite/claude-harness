@@ -839,6 +839,142 @@ def same_as_commit(main, sha, rel):
         return False
 
 
+# ───────────────────────── index.lock 진단·안전 정리 ─────────────────────────
+# git 프로세스 없이 남은 원본 .git/index.lock 이 ff 를 막던 사례(live_applied=false) 재발방지.
+WIN_MOUNT_PREFIX = "/mnt/"  # Windows 드라이브: Windows 쪽 git 프로세스가 /proc 에 안 보여 자동 정리 없이 진단만 한다
+
+
+def _lock_stale_sec():
+    try:
+        return max(0.0, float(os.environ.get("WT_LOCK_STALE_SEC", "600")))
+    except ValueError:
+        return 600.0
+
+
+def _under(p, root):
+    return bool(root) and (p == root or p.startswith(root.rstrip(os.sep) + os.sep))
+
+
+def _git_procs(top, gitdir):
+    """top(작업 트리) 또는 gitdir 대상 git 프로세스 수. 판정 불가면 None(읽기만 한다)."""
+    try:
+        pids = [n for n in os.listdir("/proc") if n.isdigit()]
+    except OSError:
+        return None
+    top_r = os.path.realpath(top) if top else ""
+    gd_r = os.path.realpath(gitdir) if gitdir else ""
+    me, n, unknown = os.getpid(), 0, False
+    for pid in pids:
+        if int(pid) == me:
+            continue
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                argv0 = f.read().split(b"\0")[0].decode("utf-8", "replace")
+        except OSError:
+            continue  # 그 사이 끝난 프로세스
+        exe = os.path.basename(argv0)
+        if not (exe == "git" or exe.startswith("git-")):
+            continue
+        try:
+            cwd = os.path.realpath(os.readlink("/proc/%s/cwd" % pid))
+        except OSError:
+            unknown = True  # git 인데 위치를 모름 → 있다고 보지는 않되 0 이라고 단정하지 않는다
+            continue
+        hit = _under(cwd, top_r) or _under(cwd, gd_r)
+        if not hit:
+            try:
+                with open("/proc/%s/environ" % pid, "rb") as f:
+                    for kv in f.read().split(b"\0"):
+                        if kv.startswith(b"GIT_DIR="):
+                            v = kv[8:].decode("utf-8", "replace")
+                            hit = os.path.realpath(os.path.join(cwd, v)) == gd_r
+            except OSError:
+                pass
+        n += 1 if hit else 0
+    if n == 0 and unknown:
+        return None
+    return n
+
+
+def index_lock_diag(repo_dir):
+    """repo_dir 의 gitdir(worktree 면 .git/worktrees/<n>) index.lock 진단 dict. 아무것도 바꾸지 않는다."""
+    gd = git(["rev-parse", "--absolute-git-dir"], cwd=repo_dir)[1] if repo_dir else ""
+    top = git(["rev-parse", "--show-toplevel"], cwd=repo_dir)[1] if gd else ""
+    d = {"repo": repo_dir, "gitdir": gd, "toplevel": top, "path": os.path.join(gd, "index.lock") if gd else "",
+         "exists": False, "size": None, "age": None, "ino": None, "mtime": None, "git_procs": None,
+         "mnt": os.path.realpath(top or repo_dir or "").startswith(WIN_MOUNT_PREFIX)}
+    if not gd:
+        d["error"] = "gitdir 판정 실패"
+        return d
+    try:
+        st = os.lstat(d["path"])
+    except OSError:
+        return d
+    d.update(exists=True, size=st.st_size, ino=st.st_ino, mtime=st.st_mtime, age=int(max(0, time.time() - st.st_mtime)),
+             regular=os.path.isfile(d["path"]) and not os.path.islink(d["path"]))
+    d["git_procs"] = _git_procs(top, gd)
+    return d
+
+
+def try_clear_stale_lock(diag):
+    """0바이트·나이≥WT_LOCK_STALE_SEC·git 프로세스 0·재stat 동일일 때만 지운다. (cleared, 사유)."""
+    if not diag.get("exists"):
+        return False, "absent"
+    if diag.get("mnt"):
+        return False, "kept(/mnt 저장소 — Windows git 이 /proc 에 안 보여 진단만)"
+    if not diag.get("regular"):
+        return False, "kept(일반 파일 아님)"
+    if diag.get("size") != 0:
+        return False, "kept(비0바이트 %s)" % diag.get("size")
+    stale = _lock_stale_sec()
+    if (diag.get("age") or 0) < stale:
+        return False, "kept(나이 %ss < %ds — git 진행 중일 수 있음)" % (diag.get("age"), stale)
+    if diag.get("git_procs") is None:
+        return False, "kept(git 프로세스 판정 불가)"
+    if diag["git_procs"] > 0:
+        return False, "kept(git 프로세스 %d개)" % diag["git_procs"]
+    try:
+        st = os.lstat(diag["path"])  # unlink 직전 재stat: 처음 진단과 같은 파일일 때만
+    except OSError:
+        return False, "absent(재stat 시 사라짐)"
+    if st.st_ino != diag.get("ino") or st.st_size != 0 or st.st_mtime != diag.get("mtime"):
+        return False, "kept(재stat 불일치 — 다른 git 이 새로 잡았을 수 있음)"
+    try:
+        os.unlink(diag["path"])
+    except OSError as e:
+        return False, "kept(삭제 실패: %s)" % e
+    return True, "cleared"
+
+
+def lock_summary(diag, action=""):
+    s = "lock: %s size=%s age=%ss git_procs=%s" % (diag.get("path"), diag.get("size"), diag.get("age"),
+                                                    "미상" if diag.get("git_procs") is None else diag.get("git_procs"))
+    return "[%s%s]" % (s, (" → " + action) if action else "")
+
+
+def lock_hint(repo_dir):
+    return "확인: python3 %s lock-check --repo %s [--clear]" % (os.path.abspath(__file__), repo_dir)
+
+
+def _git_lock_retry(args, cwd, timeout=GIT_TIMEOUT):
+    """git 실행. index.lock 으로 실패하면 진단·안전 정리 후 1회 재시도. (rc, err, note, cleared_path)."""
+    rc, _, err = git(args, cwd=cwd, timeout=timeout)
+    if rc == 0 or "index.lock" not in err:
+        return rc, err, "", ""
+    d = index_lock_diag(cwd)
+    cleared, why = try_clear_stale_lock(d)
+    note = lock_summary(d, why)
+    if not cleared:
+        return rc, err, note, ""
+    rc, _, err = git(args, cwd=cwd, timeout=timeout)
+    return rc, err, note, d["path"]
+
+
+def ff_ok(ff):
+    """ff_main 결과가 원본 반영 성공인가("ff" 또는 정리 후 성공 "ff(...)")."""
+    return ff == "ff" or (ff or "").startswith("ff(")
+
+
 def ff_main(main, wt, branch_d, sha, permit):
     """push 성공 후 원본 ff. 결과 문자열. 미커밋을 지우는 동작은 없다: 겹치면 보고만 한다."""
     if os.path.realpath(main) == os.path.realpath(wt):
@@ -854,8 +990,12 @@ def ff_main(main, wt, branch_d, sha, permit):
     if differ:
         return "skipped(원본 추적 변경이 ff 대상과 겹침 — dirty: %s)" % ", ".join(differ[:3])
     # 겹치지만 내용이 같은 경로(승격기 적용본 등)는 색인에 올린다. 파일을 건드리지 않고, 그 사이 내용이 바뀌면 git 이 거부한다.
+    lock_notes, cleared_at = [], ""
     for r in overlap:
-        git(["add", "--", r] if os.path.lexists(os.path.join(main, r)) else ["rm", "--cached", "-q", "--", r], cwd=main)
+        _rc, _e, note, cp = _git_lock_retry(["add", "--", r] if os.path.lexists(os.path.join(main, r)) else ["rm", "--cached", "-q", "--", r], main)
+        if note and note not in lock_notes:
+            lock_notes.append(note)
+        cleared_at = cleared_at or cp
     keep_x = []
     if git(["config", "--get", "core.fileMode"], cwd=main)[1].lower() == "false":
         # fileMode=false 면 색인이 100644 여도 디스크는 755 일 수 있고, ff 가 파일을 다시 쓰면 비트가 사라진다(실측 f272e9c).
@@ -867,9 +1007,17 @@ def ff_main(main, wt, branch_d, sha, permit):
         if rc == 0 or "index.lock" not in err:
             break
         time.sleep(1 + attempt)
+    if rc != 0 and "index.lock" in err:
+        # 재시도로도 안 풀린 lock: 진단하고, 안전 조건(0바이트·오래됨·git 프로세스 0·재stat 동일)일 때만 지우고 1회 더 시도
+        rc, err, note, cp = _git_lock_retry(["merge", "--ff-only", "--no-overwrite-ignore", sha], main, timeout=60)
+        if note and note not in lock_notes:
+            lock_notes.append(note)
+        cleared_at = cleared_at or cp
     if rc != 0:
         if overlap:
             git(["reset", "-q", "--"] + overlap, cwd=main)  # 색인만 되돌린다. 작업 트리는 그대로다
+        if lock_notes or "index.lock" in err:
+            return "failed(%s) %s — %s" % (err[:120], " ".join(lock_notes), lock_hint(main))
         return "failed(%s)" % err[:120]
     for r in keep_x:
         p = os.path.join(main, r)
@@ -878,12 +1026,40 @@ def ff_main(main, wt, branch_d, sha, permit):
                 os.chmod(p, os.stat(p).st_mode | 0o111)
         except OSError:
             pass
+    if cleared_at:
+        return "ff(stale index.lock 정리: %s)" % cleared_at
     return "ff"
+
+
+def exec_bit_unreliable(path, mounts="/proc/self/mounts"):
+    """작업 폴더가 실행 비트를 보존하지 않는 파일시스템(metadata 옵션 없는 drvfs 9p — WSL 의 /mnt/c 등)인가.
+
+    그런 곳은 모든 파일이 실행 가능으로 보여 실행 비트 경고가 전부 오탐이 된다. 판별 실패는 False(종전대로 경고)다.
+    """
+    try:
+        real = os.path.realpath(path)
+        best, hit = -1, None
+        with open(mounts, "r", encoding="utf-8", errors="replace") as fp:
+            for ln in fp:
+                f = ln.split()
+                if len(f) < 4:
+                    continue
+                mp = f[1].replace("\\040", " ")
+                if (real == mp or real.startswith(mp.rstrip("/") + "/")) and len(mp) > best:
+                    best, hit = len(mp), f
+        if not hit:
+            return False
+        opts = hit[3]
+        if hit[2] == "drvfs" or (hit[2] == "9p" and "drvfs" in opts):
+            return "metadata" not in re.split(r"[,;]", opts)
+        return False
+    except OSError:
+        return False
 
 
 def mode_warnings(wt, before, sha):
     """fileMode=false 로 색인에 100644 로 들어간 실행 파일 경고. 작업 트리가 실행 가능한데 색인이 644 인 경로만 본다."""
-    if not before:
+    if not before or exec_bit_unreliable(wt):
         return []
     names = [x for x in git_bytes(["diff", "--name-only", "-z", "--diff-filter=AM", before, sha], wt)[1].decode("utf-8", "replace").split("\0") if x][:200]
     if not names:
@@ -994,7 +1170,7 @@ def push(repo=None, sid="", permit=False):
                 adopt_report, ff = adopt_and_ff(sid, main, wt, D, sha, permit) if linked else ({}, None)
                 if ff is None:
                     ff = ff_main(main, wt, D, sha, permit)
-                live = ff == "ff" or ff.startswith("same")
+                live = ff_ok(ff) or ff.startswith("same")
                 if not live:
                     warnings.append("⚠️ [wt 원본 미반영] 원격에는 올라갔지만 원본 폴더는 옛 코드다(%s). 사유를 해소한 뒤 `git -C %s merge --ff-only %s` 또는 push 재실행. 미커밋은 지우지 말라." % (ff, main, sha[:10]))
                 warnings.extend(mode_warnings(wt, before, sha))
@@ -1217,7 +1393,7 @@ def adopt_and_ff(sid, main, wt, branch_d, sha, permit):
             if ok:
                 reverted.append(rel)
         ff = ff_main(main, wt, branch_d, sha, permit)
-        if ff != "ff":
+        if not ff_ok(ff):
             for rel in reverted:  # ff 실패 → push 된 내용으로 원본을 다시 써서 새 판을 유지한다
                 v = rows[rel]
                 pf = os.path.join(main, rel)
@@ -1764,6 +1940,7 @@ def main(argv=None):
     p = sp.add_parser("adopt"); p.add_argument("--sid", default=""); p.add_argument("--repo", default=None); p.add_argument("--paths", nargs="+", default=[])
     p = sp.add_parser("doctor"); p.add_argument("--repo", required=True)
     p = sp.add_parser("audit"); p.add_argument("--repo", required=True)
+    p = sp.add_parser("lock-check"); p.add_argument("--repo", required=True); p.add_argument("--clear", action="store_true")
     a = ap.parse_args(argv)
 
     def emit(o):
@@ -1802,6 +1979,19 @@ def main(argv=None):
         r = audit(a.repo); emit(r); return 0 if r.get("ok") else 1
     if a.cmd == "doctor":
         r = doctor(a.repo); emit(r); return 0 if r.get("ok") else 1
+    if a.cmd == "lock-check":
+        # 기본은 진단만. --clear 는 ff 경로와 같은 안전 조건일 때만 지운다. rc: 0=lock 없음/정리됨, 1=lock 남음, 2=저장소 아님
+        d = index_lock_diag(a.repo)
+        if d.get("error"):
+            emit(d); return 2
+        action = "diag-only"
+        if d["exists"] and a.clear:
+            cleared, action = try_clear_stale_lock(d)
+            if cleared:
+                d["exists"] = False
+        d["action"] = action
+        d["summary"] = lock_summary(d, action) if d.get("size") is not None else "lock 없음"
+        emit(d); return 1 if d["exists"] else 0
     return 1
 
 

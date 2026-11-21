@@ -16,10 +16,12 @@ INPUT=$(timeout 3 cat 2>/dev/null) || exit 0
 # 평상시 경로 — 잔여가 바깥 임계값보다 크면 여기서 끝난다. 숫자가 아니거나 jq 가 실패하면 코어가 판정한다.
 CACHE="$CFG/.usage_cache.json"
 [[ -f "$CACHE" ]] || exit 0
-if jq -e --arg t "${WLG_THRESHOLDS:-30}" \
+if jq -e --arg t "${WLG_THRESHOLDS:-20}" \
   '(.rate_limits.seven_day.used_percentage) as $u | ($u | type) == "number" and (100 - $u) > ($t | split(",") | map(tonumber) | max)' \
   "$CACHE" >/dev/null 2>&1; then
-  exit 0
+  # 세션 임계값 표식(weekly_gate_levels)이 어느 세션에든 있으면 20 초과 단계가 지정됐을 수 있다.
+  # 리드 해석은 비싸고 타 세션 표식 내용은 읽지 않으므로 존재만 보고 코어에 맡긴다(코어가 리드 기준으로 판정). 표식 없는 기본 상태는 그대로 빠르게 통과한다.
+  compgen -G "$CFG/session-env/*/weekly_gate_levels" >/dev/null 2>&1 || exit 0
 fi
 
 SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null | tr -d '[:space:]')

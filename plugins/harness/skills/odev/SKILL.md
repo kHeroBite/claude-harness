@@ -1,6 +1,6 @@
 ---
 name: odev
-description: "코드 구현 메인 라우터. 구현 절차, Lock 획득, 도구 선택. Auto-activates when: implementing code, modifying files."
+description: "코드 구현 메인 라우터. 구현 절차, Lock 획득, 도구 선택."
 invocation:
   user_callable: false
   pipeline_callable: true
@@ -32,7 +32,8 @@ shutdown_즉답_절대규칙 (L-U5):
 ```yaml
 UUID_결정:
   UUID=$PIPELINE_UUID
-  mcp__oio__bash_exec(command='mkdir -p $HOME/.claude/session-env/${UUID}/{logs,evidence,plans,work}')
+  # bash_exec 는 dash 라 {a,b} 중괄호 확장이 안 된다(리터럴 폴더 생성) — 경로를 하나씩 쓴다
+  mcp__oio__bash_exec(command='S=$HOME/.claude/session-env/${UUID}; mkdir -p "$S/logs" "$S/evidence" "$S/plans" "$S/work"')
 
 팀에이전트_UUID_규칙: PIPELINE_UUID 환경변수 값을 그대로 사용. resolve_uuid() 호출 금지.
 예: UUID=$PIPELINE_UUID (환경변수에서 직접 읽기)
@@ -63,7 +64,7 @@ UUID_결정:
 
 Lock_유지: odev 이후 파이프라인 완료까지 유지 (해제는 후속 단계에 위임)
 otest_실패_복귀: Lock 유지됨 (재획득 불필요)
-상세: /odev_lock 참조
+상세: Skill('odev_lock') 호출 (/odev_lock 참조)
 ```
 
 ### 롤백 체크포인트 (odev 진입 시 — 자동)
@@ -339,6 +340,14 @@ Hook_1순위_미적용_사유 (CLAUDE.md 재발방지 정책 요구):
 ## 진입 시 필수 절차 (odev 진입 직후 — 코드 작성 전)
 
 ```yaml
+0_design_contract_확인 (코드 작성 전 — sprint_contract 보다 우선):
+  시점: odev 진입 직후 최우선
+  동작:
+    1. test -f "$HOME/.claude/session-env/${UUID}/design/design_contract.json" 로 존재 확인 (스키마 .claude/config/design_contract.schema.json, design-contract/1)
+    2. 있으면 읽고 interfaces[]·ownership[]·tests[] 를 구현 기준으로 삼는다. 자기 owner 몫의 path_glob 밖은 수정하지 않는다
+    3. 구현 완료 조건은 자기 단위 시험 green + 배정된 계약 시험 green + 계약 시험 sha 불변이다. 계약 시험은 고치지 않고, 계약이 어긋나면 team-lead 에 보고해 design 으로 역라우팅한다
+    4. 없으면 아래 sprint_contract 절차를 쓴다 (1주기 병행, design_contract 가 없을 때만 sprint_contract 를 만든다)
+
 0_sprint_contract_확인 (코드 작성 전 — N1):
   시점: odev 진입 직후 최우선 (0_ki_queue 이전)
   동작:
@@ -449,7 +458,7 @@ Hook_1순위_미적용_사유 (CLAUDE.md 재발방지 정책 요구):
   - TODO 지시 불명확 (어떤 파일? 어떤 메서드?)
   - 검증 2회 반복 실패 (동일 접근법)
   - 계획 변경 감지 (사용자가 TODO 업데이트)
-대응: 추측 금지 → odebug 또는 사용자 질문
+대응: 추측 금지 → odebug 또는 사용자 질문 (팀원은 질문 대상이 team-lead 이고 수단은 SendMessage(to="team-lead") 호출이다. 화면 텍스트 출력은 전달되지 않는다)
 ```
 
 ---
@@ -536,6 +545,8 @@ o5_Massive:
 
 ## 서브스킬 발동 조건 매트릭스
 
+서브스킬 명시 호출: 아래 조건에 해당하면 Skill('odev_parallel')(에이전트 2+ 할당), Skill('odev_review')(에이전트 2+ 완료 후), Skill('odev_simplify')(odev_review 완료 후) 를 호출한다. 동작 순서는 바뀌지 않는다.
+
 | 서브스킬 | 발동 조건 | o2 | o3 | o4 | o5 |
 |----------|----------|:---:|:---:|:---:|:---:|
 | odev_lock | 다중 에이전트 OR 다중 세션 | - | 조건부 | 필수 | 필수 |
@@ -555,6 +566,31 @@ o5_Massive:
 3. **정본 갱신**: 구현으로 설계·기능요건이 바뀌었고 그 정본이 담당 파일이면 같은 사이클에 갱신한다. 담당이 아니면 직접 고치지 말고 바뀐 내용을 결과 로그와 보고에 적어 리드가 배정하게 한다. 같은 주제는 기존 문서를 고치고 판 사본을 만들지 않는다.
 4. **재사용 도구**: 다시 쓸 생성 스크립트·값 없는 빌드·배포 래퍼·검사 도구는 tools_root 에 두고 `<tools_root>/README.md` 색인표에 경로·용도·재사용 이유·실행 명령을 적는다. 스니펫 전용 파일과 1회성 변환기는 남기지 않는다.
 5. **보존 판정 기록**: 남긴 자산은 `{에이전트명}_result.json` 에 `reusable_assets:[{path,area,reason:"K1|K2|K3 …"}]` 로 적는다. 없으면 `"reusable_assets": []` 와 `"reusable_assets_note": "해당 없음"` 을 적는다. 판정 기준은 `ocanon/references/ASSET_RULES.md` 다.
+
+## 임시 파일 위치 (단계별 임시 폴더)
+
+임시 파일(시험용 스크립트·결과·임시 로그·임시 빌드물)은 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" ensure dev --uuid ${UUID}` 가 돌려준 `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/work/tmp/dev` 에만 둔다.
+저장소·프로젝트 루트·`/mnt/c` 에 만들지 않는다. 재사용할 시험 자산만 test_root 로 승격한다.
+사이클 끝 ofinish 4-0a 가 `work/` 를 지운다. 이 안내는 문서 규칙이며 물리 강제는 없다.
+
+## unit 단계 산출물 (unit_result.json · F-UNIT-TEST)
+
+DEV 안의 진행 단계는 `phase_step` 의 build ⇄ unit 이다(ADR-061). build 에서 코드를 쓰고, unit 에서 자기 담당 단위·계약 시험을 돌려 결과를 남긴다. DEV→TEST 전이 때 `PreToolUse_dev_ac_gate.sh` 의 F-UNIT-TEST 게이트(`_du_unit_check`)가 이 파일을 읽는다. 규격 원천은 `${HARNESS_HOME:-$HOME/.harness}/current/docs/manuals/design-unit-gate-2026-11-12.md` 다.
+
+1. **경로**: `${SD}/dev/<자기이름>/unit_result.json` (`SD` 는 `$HOME/.claude/session-env/${UUID}`). 쓰기는 `mcp__oio__file_write` 로 한다.
+2. **스키마**: `{"cmd","rc","passed","total"}` 4필드이다. `cmd` 는 실행한 시험 명령, `rc` 는 종료코드, `passed`·`total` 은 숫자이다.
+3. **green 조건**: `rc==0` 이고 `total>0` 이고 `passed==total` 이다. 하나라도 어긋나면 red 로 센다(`total=0` 도 red).
+4. **이번 사이클 조건**: 파일 mtime 이 `pipeline_start_time` 보다 이르면 이전 사이클 파일로 보고 세지 않는다. 사이클마다 시험을 다시 돌려 파일을 새로 쓴다.
+5. **계약 시험 수정 금지**: design_contract 의 `kind=contract` 시험 파일은 고치지 않는다. 게이트가 `contract_red.json` 에 기록된 sha256 과 현재 파일을 대조하고, 다르면 "계약 시험 sha 변경" 으로 판정한다. 시험을 통과시키려면 구현을 고친다.
+6. **게이트 동작**: 기본은 경고(additionalContext)이다. 모드가 block(hook 인자 `--mode=block` 또는 세션 `design_gate_mode`)이고 classification 이 O4·O5 일 때만 DEV→TEST 전이를 차단한다. O3 는 모드와 무관하게 경고만 한다.
+7. **design_contract 없음**: 계약 파일이 없으면 unit 게이트는 판정하지 않고 경고만 낸다(모드와 무관).
+8. **시험이 없는 문서 전용 팀원**: 게이트는 `dev/*/unit_result.json` 을 전부 모아 한 건이라도 red 면 문제로 삼고, 한 건도 없으면(0건) 문제로 삼는다. 팀원별 필수 제출 규칙은 코드에 없다. 따라서 `total=0` 을 쓰면 red 가 되므로 쓰지 않는다. 문서 전용 팀원은 ① 다른 팀원이 이번 사이클 green 파일을 이미 냈다면 파일을 만들지 않아도 되고, ② 사이클 전체에 시험 산출물이 하나도 없다면 자기 담당 문서를 검증하는 명령(예 계획서가 지정한 항목 검증 스크립트)을 `cmd` 로 실제 실행해 `rc=0`, `passed=total=검증 건수(1 이상)` 로 기재한다. 실행하지 않은 검증을 green 으로 적지 않는다.
+
+예시(green):
+
+```json
+{"cmd": "bash tests/run_unit.sh --ac H8", "rc": 0, "passed": 12, "total": 12}
+```
 
 ## 결과 파일 저장 및 완료 통보 (필수 — 절대 생략 금지)
 

@@ -11,10 +11,13 @@
 #   E4 agent_id 존재 또는 PIPELINE_UUID 가 자기 session_id 와 다름(팀에이전트) / E5 auto=ON 아님
 #   E6 state 첫 토큰이 IDLE 아님 / E7 status 에 ABORT 또는 PAUSE
 # 차단 사유: R1 미소비 carryover next_action.json / R2 phase_batches 잔여(current < total)
-# 교착 방지: 같은 서명으로 2회 차단한 뒤 3회차는 통과하고 evidence/oto_residual_escape.log 에 기록한다.
+#   R2 의 current 는 세션의 current_phase_batch 외부 파일을 먼저 읽고, 없거나 숫자가 아니면 phase_batches.json 필드로 폴백한다
+#   (스키마상 current 는 외부 파일에만 있다 — 2026-11-12 실측, json 필드만 읽으면 실운전에서 잔여 batch 를 놓친다).
+# 교착 방지: 같은 서명으로 OTO_STOP_ESCAPE_MAX(기본 6)회 차단한 뒤 다음 호출은 통과하고 evidence/oto_residual_escape.log 에 기록한다
+#   (2026-11-12 무상한 체인 — 종전 기준 2회에서 상향).
 #   카운터는 ${SD}/oto_residual_block_count (askq 카운터와 분리). E3 때문에 stop_hook_active=false 인
 #   서로 다른 턴 체인에서만 증가한다(2초 디바운스는 쓰지 않는다).
-# 한계: 턴 종료만 막을 뿐 메인이 실제로 /oto 를 호출하는지는 판정하지 못한다. 3회차 탈출구가 있어 완전 강제는 아니다.
+# 한계: 턴 종료만 막을 뿐 메인이 실제로 /oto 를 호출하는지는 판정하지 못한다. OTO_STOP_ESCAPE_MAX 탈출구가 있어 완전 강제는 아니다.
 
 set -u
 
@@ -122,7 +125,13 @@ fi
 
 # R2 — 잔여 phase batch
 if [[ -z "$REASON" && -f "${SD}/plans/phase_batches.json" ]]; then
-    _cur="$(jq -r '.current_phase_batch // empty' "${SD}/plans/phase_batches.json" 2>/dev/null)"
+    _cur=""
+    if [[ -f "${SD}/current_phase_batch" ]]; then
+        _cur="$(tr -d '[:space:]' < "${SD}/current_phase_batch" 2>/dev/null)"
+    fi
+    if ! [[ "$_cur" =~ ^[0-9]+$ ]]; then
+        _cur="$(jq -r '.current_phase_batch // empty' "${SD}/plans/phase_batches.json" 2>/dev/null)"
+    fi
     _tot="$(jq -r '.total_batches // empty' "${SD}/plans/phase_batches.json" 2>/dev/null)"
     if [[ "$_cur" =~ ^[0-9]+$ && "$_tot" =~ ^[0-9]+$ && "$_cur" -lt "$_tot" ]]; then
         SIG="pb:${_cur}/${_tot}"
@@ -136,7 +145,9 @@ if [[ -z "$REASON" ]]; then
     exit 0
 fi
 
-# 서명별 연속 차단 횟수 — 2회 차단 후 3회차 통과
+# 서명별 연속 차단 횟수 — OTO_STOP_ESCAPE_MAX(기본 6)회 차단 후 다음 호출 통과
+_ESC_MAX="${OTO_STOP_ESCAPE_MAX:-6}"
+[[ "$_ESC_MAX" =~ ^[1-9][0-9]*$ ]] || _ESC_MAX=6
 PRIOR=0
 if [[ -f "$COUNT_FILE" ]]; then
     _csig="$(sed -n '1p' "$COUNT_FILE" 2>/dev/null)"
@@ -146,9 +157,9 @@ if [[ -f "$COUNT_FILE" ]]; then
     fi
 fi
 
-if [[ "$PRIOR" -ge 2 ]]; then
+if [[ "$PRIOR" -ge "$_ESC_MAX" ]]; then
     mkdir -p "$EVID" 2>/dev/null
-    printf '%s ESCAPE sig=%s uuid=%s (연속 2회 차단 후 3회차 통과)\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$SIG" "$UUID" >> "${EVID}/oto_residual_escape.log" 2>/dev/null
+    printf '%s ESCAPE sig=%s uuid=%s (연속 %s회 차단 후 통과)\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$SIG" "$UUID" "$_ESC_MAX" >> "${EVID}/oto_residual_escape.log" 2>/dev/null
     rm -f "$COUNT_FILE" 2>/dev/null
     exit 0
 fi

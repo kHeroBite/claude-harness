@@ -6,7 +6,7 @@
 #   우회: MONO_DEBUGGERD_ALLOW=1 (앱이 죽어도 되는 경우에만). 판별 불가도 거부한다(fail-closed).
 export LC_ALL=C.UTF-8
 : "${ADB:?}" "${SERIAL:?}" "${PKG:?}"
-OUT=${OUT:-./otest_mobile_out}; C=$OUT/anr_catch; mkdir -p "$C"
+OUT=${OUT:-${OTEST_MOBILE_OUT:-${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out}}; C=$OUT/anr_catch; mkdir -p "$C"
 P=$("$ADB" -s "$SERIAL" shell pidof "$PKG" | tr -d '\r')
 [ -n "$P" ] || { echo "프로세스 없음: $PKG" >&2; exit 1; }
 # Mono 판별 — 1순위 /proc/<pid>/maps 의 libmonosgen, 2순위 설치 경로 lib/*/libmonosgen*. 출력: mono|notmono|unknown

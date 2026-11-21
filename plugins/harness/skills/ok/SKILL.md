@@ -1,6 +1,6 @@
 ---
 name: ok
-description: "오케스트레이션 실행 지침. 메인이 /ok 명시 호출 시에만 Skill('ok')로 로딩. 1-way 분류(v4.2+ — /ok→무조건 oplan 경유) + 파이프라인 순서 + 팀에이전트 spawn 지침. 팀에이전트로 spawn 절대 금지(L-214). Auto-activates: 사용자가 /ok 명시 호출 시에만."
+description: "오케스트레이션 실행 지침. 메인이 /ok 명시 호출 시에만 Skill('ok')로 로딩. 1-way 분류(v4.2+ — /ok→무조건 oplan 경유) + 파이프라인 순서 + 팀에이전트 spawn 지침. 팀에이전트로 spawn 절대 금지(L-214)."
 invocation:
   user_callable: true
   pipeline_callable: false
@@ -111,10 +111,10 @@ invocation:
     # 다른 세션의 상태 탐색(session-env/*/ 루프) 자체를 수행하지 않는다. 공식 도구 ListAgents 만 사용한다.
     1. ListAgents 호출 (PostToolUse hook 이 session-env/${UUID}/peer_check_done 마커 기록)
     2. 통지 대상은 스킬이 직접 판별하지 않는다. ListAgents 후처리 hook 이 쓴 자기 세션 session-env/${UUID}/peer_targets.json 을 그대로 읽어 쓴다.
-       규칙은 정본 프로젝트(공용 hook·skill 원본) 작업이면 활성 로컬 세션 전원, 그 외 프로젝트면 같은 프로젝트 세션만이다.
+       targets 는 어느 프로젝트 작업이든 같은 프로젝트 세션만이다. 다른 프로젝트 세션은 같은 파일의 others 필드에 따로 기록되며 시작 통지 대상이 아니다.
        RC·offline 세션, 팀원, 자기 자신은 제외된다. 판별 불가 시 로컬 세션 전체로 보내는 무조건 전체 발송 폴백은 없다.
     3. peer_targets.json 이 없거나 peer_check_done 보다 오래됐으면 직전 ListAgents 출력에 위 같은 규칙을 적용해 직접 산출한다.
-       tmux 밖 등 규칙으로도 판별이 안 되는 세션은 정본 프로젝트 작업이면 포함하고 그 외는 제외한다 (같은 프로젝트의 tmux 밖 세션은 놓칠 수 있는 알려진 한계).
+       tmux 밖 등 규칙으로도 판별이 안 되는 세션은 제외한다 (같은 프로젝트의 tmux 밖 세션은 놓칠 수 있는 알려진 한계).
        이 사실을 logs/peer_notify.log 에 1줄 기록한다. 최종 대상이 0개면 통지를 생략한다 (마커만 남고 진행).
     4. 대상별 SendMessage(to="<세션명>", message=...):
        첫 줄 "[작업시작][프로젝트:<프로젝트명>] <세션명> 작업 시작 — 목적: <요약> / 수정 예정: <파일 또는 범위, 모르면 범위 미정>"
@@ -122,12 +122,8 @@ invocation:
     5. 통지한 세션명을 session-env/${UUID}/peer_notified.json 에 기록 (자기 UUID 경로만):
        {"project":"<프로젝트명>","started_at":"<ISO시각>","peers":["<세션명>"],"files_hint":"<범위>"}
     6. SendMessage 실패 또는 [Cross-session delivery notice] 거부 → logs/peer_notify.log 에 한 줄 기록 후 진행 (차단 금지)
-    7. 머신 간 통지 (ListAgents 통지와 별개로 추가 수행): 프로젝트 INFRA.md 의 INFRA-FIELDS 블록에서 `peer_ssh` 값을 읽는다.
-       - 값이 ssh 별칭이면 본문을 stdin 으로 넘겨 `bash <프로젝트 루트>/.claude/scripts/peer_ssh_notify.sh send <peer_ssh값> <프로젝트명> 작업시작` 을 실행한다.
-       - 값이 `outbox` 이면 `bash <프로젝트 루트>/.claude/scripts/peer_ssh_notify.sh send --outbox <프로젝트명> 작업시작` 을 실행한다.
-       - 키가 없으면 이 단계를 생략한다.
-       - 프로젝트 토큰은 INFRA-FIELDS project 값 그대로 쓴다(파일명 소문자 정규화는 스크립트가 한다).
-       본문 형식은 4번의 [작업시작] 과 같다. 타 세션 UUID/team_name/state 와 이메일은 포함 금지.
+    7. 머신 간 통지: 시작 통지는 보내지 않는다. 다른 프로젝트와 머신 간(peer_ssh) 통지는 ofinish step8_peer_finish_notify 에서 변경이 공용 자산에 영향을 줄 때(IMPACT)만 보낸다.
+       실영향 일시정지가 필요해 시작 때 다른 프로젝트·머신에 알려야 하면 메인이 판단해 개별 발송하며, 본문에 타 세션 UUID/team_name/state 와 이메일은 포함 금지다.
        실패(rc≠0 포함)는 logs/peer_notify.log 에 한 줄 기록 후 진행한다 (차단 금지).
   처리: 통지 후 즉시 다음 단계 진행 (충돌 발견 시에도 멈추지 않음)
 
@@ -966,7 +962,7 @@ MCP_MySQL_역할_분리 (L-284/L-285):
 
 ## 파이프라인 활성 중 질의 처리
 
-> 파이프라인 활성 중(PLAN/DEV/TEST/DONE 등) 사용자 입력은 각 파이프라인 스킬이 직접 처리. oi는 IDLE 전용.
+> 파이프라인 활성 중(PLAN/DEV/TEST/DONE 등) 사용자 입력은 hook 이 `💬 [oia 라우팅]` 으로 `Skill('oia')` 호출을 요구하고, oia 가 inflight 라우팅(oia references/inflight_route.md)까지 수행한다.
 
 ## ok 경로 강제화 (프로젝트 훅)
 

@@ -40,7 +40,8 @@ import sys
 import time
 
 태그 = "F-PLAN-REF"
-절_제목 = re.compile(r"^##\s+정본\s*참조\s*$")
+# 번호·점·공백 접두(예: "## 6. 정본 참조", "## 6.1. 정본 참조")만 허용한다. 다른 접두는 불인정.
+절_제목 = re.compile(r"^##\s+(?:\d+(?:\.\d+)*\.?\s+)?정본\s*참조\s*$")
 다음_절 = re.compile(r"^#{1,2}\s+\S")
 항목_줄 = re.compile(r"^\s*[-*]\s*([^:：]+?)\s*[:：]\s*(.*)$")
 백틱 = re.compile(r"`([^`]+)`")
@@ -168,6 +169,8 @@ def _문서경로(토큰):
     if not 토큰 or any(c.isspace() for c in 토큰) or 토큰.startswith("-"):
         return False
     if "://" in 토큰:  # URL 은 문서 경로가 아니다
+        return False
+    if any(c in 토큰 for c in "<>{}*?$"):  # 자리표시·글로브·변수 토큰(예: work/tmp/<단계>)은 문서 경로가 아니다
         return False
     if 토큰.startswith("/") and "/" not in 토큰[1:] and "." not in 토큰[1:]:
         return False  # '/oUpload' 같은 슬래시 명령

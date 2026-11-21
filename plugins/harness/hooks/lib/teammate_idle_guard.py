@@ -89,10 +89,32 @@ ALLOW_ALWAYS = {
     "Read", "Grep", "Glob", "mcp__oio__file_read", "mcp__oio__list_dir", "mcp__oio__find",
     "mcp__oio__get_cwd", "mcp__oio__file_info",
 }
-# ointaug·oi 는 CLAUDE.md 가 매 사용자 입력마다 첫 행동으로 강제하는 절차다 — 막으면 규칙끼리 충돌한다(2026-10-10 c174)
-ALLOW_SKILLS = {"oinit", "ofinish", "ointaug", "oi"}
+# oia 는 CLAUDE.md 가 매 사용자 입력마다 첫 행동으로 강제하는 절차다 — 막으면 규칙끼리 충돌한다(2026-10-10 c174)
+ALLOW_SKILLS = {"oinit", "ofinish", "oia"}  # 입구 스킬은 oia 단독(2026-11-13 구 이름 ointaug·oi 수용 제거, TODO-057)
 # 위 절차가 남기는 자기 세션 기록 키(session_state key / session-env 파일명)
-ALLOW_STATE_KEYS = {"ointaug_done", "oi_routed"}
+ALLOW_STATE_KEYS = {"ointaug_done", "oi_routed", "oia_done"}  # oia_done: [OIA-DUAL] oia 절차 기록 키(ointaug_done 대응)
+_OIA_ALIAS = None  # [OIA-DUAL] skill_alias.py 모듈 캐시(None=미로딩, False=로딩 실패)
+
+
+def _oia_name_ok(raw):
+    """[OIA-DUAL] oia 이름을 같은 폴더 skill_alias.py(정본)로 판정한다. 접두사 없음·harness: 만 참. 로딩 실패 시 리터럴 폴백."""
+    global _OIA_ALIAS
+    if _OIA_ALIAS is None:
+        try:
+            import importlib.util
+            p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skill_alias.py")
+            spec = importlib.util.spec_from_file_location("_oia_skill_alias", p)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            _OIA_ALIAS = m
+        except Exception:
+            _OIA_ALIAS = False
+    if _OIA_ALIAS:
+        try:
+            return _OIA_ALIAS.strip_prefix(raw) == "oia"
+        except Exception:
+            pass
+    return raw in ("oia", "harness:oia")
 # 규칙별 분류 — 차단·경고 문구에서 "종료 판단 지연" 과 "결과 미회수(정체)" 를 구분해 보여 준다
 RULE_KIND = {"J": "결과 미회수(정체)", "P": "병렬 여유", "B": "무응답", "C": "턴 중 무보고", "D": "무보고 대기",
              "E": "비정상 종료", "A": "종료 판단 지연", "F": "종료 판단 지연", "S": "shutdown 후 잔존"}
@@ -786,10 +808,11 @@ def tool_allowed(tool_name, tool_input, blocks=(), uuid=""):
         return True
     if tool_name == "Skill":
         sk = str(tool_input.get("skill", "")).split(":")[-1]
-        return sk in ALLOW_SKILLS
+        # 활성 상태 라우팅도 Skill('oia') 1회로 한다(2026-11-13 oqa 라우터 별칭 통과 제거)
+        return sk in ALLOW_SKILLS and (sk != "oia" or _oia_name_ok(str(tool_input.get("skill", ""))))  # foo:oia 불허
     if tool_name == "mcp__oio__session_state" and str(tool_input.get("key") or "") in ALLOW_STATE_KEYS \
             and (not uuid or str(tool_input.get("uuid") or uuid) == uuid):
-        return True  # ointaug/oi 절차 기록(자기 세션만)
+        return True  # oia 절차 기록(자기 세션만, 내부 키 이름은 유지)
     if tool_name in ("mcp__oio__file_write", "mcp__oio__file_edit") and uuid:
         fp = str(tool_input.get("file_path") or tool_input.get("path") or tool_input.get("filepath") or "")
         if ".." not in fp and any(fp.endswith("session-env/%s/%s" % (uuid, k)) for k in ALLOW_STATE_KEYS):
@@ -897,7 +920,7 @@ def main():
             lines.append("※ 결과 미회수(정체): 팀원이 분리 실행한 작업은 끝났지만 보고가 없어 리드도 팀원도 유휴 상태다. "
                          "종료(shutdown)보다 먼저 SendMessage 로 결과를 요구하라.")
         lines.append(howto)
-        lines.append("허용 도구: SendMessage·ListAgents·AskUserQuestion·TaskStop·조회계열·Skill(oinit/ofinish/ointaug/oi)·ointaug_done/oi_routed 기록·agent_keep 기록·date"
+        lines.append("허용 도구: SendMessage·ListAgents·AskUserQuestion·TaskStop·조회계열·Skill(oinit/ofinish/oia)·ointaug_done/oi_routed 기록·agent_keep 기록·date"
                      "·단독 tmux capture-pane/kill-pane/display/list-panes·같은 역할 Agent 재spawn(E/D)·evidence/handoff_ file_write")
         out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                       "permissionDecisionReason": "\n".join(lines)}}

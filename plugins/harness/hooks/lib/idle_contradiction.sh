@@ -2,7 +2,7 @@
 # state=IDLE 인데 파이프라인이 실제로 살아있는 "모순 상태"를 감지하는 공용 라이브러리 (사이클123-E13)
 #
 # 배경 (실사고 — 2026-09-13):
-#   메인이 사이클123 계약(goal.json locked=true / oralph_active / status=RALPH)을 만들고
+#   메인이 사이클123 계약(goal.json locked=true / 반복 루프 플래그 / status 루프 토큰 — 당시 구 이름)을 만들고
 #   팀에이전트를 spawn 했으나 state 를 DEV 로 전이하지 않아 IDLE 로 남았다.
 #   ⇒ UserPromptSubmit.sh 가 "💬 [IDLE 직접처리]" 를 출력해 oi 라우팅이 통째로 바이패스됐고,
 #     담당 에이전트 판별·SendMessage 전달·큐잉이 전부 생략됐다.
@@ -18,7 +18,7 @@
 #
 # ★핵심 판정 근거는 "살아있는 프로세스" 하나뿐이다★
 #   agents/ 등록 파일은 최대 10시간까지 잔존하는 것을 실측했다(정리 주체가 없음).
-#   goal.json / oralph_active / status=RALPH 도 ofinish 이후까지 남는다.
+#   goal.json / oroof_active / status=ROOF 도 ofinish 이후까지 남는다.
 #   ⇒ 이 파일들만 보면 "끝난 파이프라인"을 활성으로 오판한다. 그래서 파일 증거는
 #     단독 판정 근거로 쓰지 않고, 프로세스가 살아있을 때 사유 표시용으로만 덧붙인다.
 #   (MEMORY: "Agent spawn 성공은 팀에이전트의 증거가 아니다 — 판별은 --parent-session-id 프로세스 유무로만")
@@ -66,20 +66,18 @@ _ic_detect() {
 
   _IC_AGENTS=$(_ic_live_agent_count "$_uuid")
   # 살아있는 에이전트가 0 이면 진짜 IDLE 이다 — 잔존 파일이 있어도 모순으로 보지 않는다.
-  # (ofinish 직후 goal.json/oralph_active 잔존이 정상 종료의 일반적 모습이다)
+  # (ofinish 직후 goal.json/oroof_active 잔존이 정상 종료의 일반적 모습이다)
   [[ "${_IC_AGENTS:-0}" -gt 0 ]] || return 1
 
   # 여기부터는 모순 확정. 사용자에게 보여줄 부가 증거를 모은다(판정에는 영향 없음).
   local _ev=""
-  # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정)
-  if [[ -f "${_dir}/oroof_active" ]] || [[ -f "${_dir}/oralph_active" ]]; then
+  if [[ -f "${_dir}/oroof_active" ]]; then
     _ev="${_ev}oroof_active "
   fi
   if [[ -f "${_dir}/goal.json" ]] && grep -q '"locked"[[:space:]]*:[[:space:]]*true' "${_dir}/goal.json" 2>/dev/null; then
     _ev="${_ev}goal.json(locked) "
   fi
-  # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정)
-  if [[ -f "${_dir}/status" ]] && grep -qE '(ROOF|RALPH)' "${_dir}/status" 2>/dev/null; then
+  if [[ -f "${_dir}/status" ]] && grep -qE 'ROOF' "${_dir}/status" 2>/dev/null; then
     _ev="${_ev}status=ROOF "
   fi
   _IC_REASON="${_ev% }"

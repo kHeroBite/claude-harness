@@ -140,6 +140,15 @@ if [[ -n "$_L299_PIPELINE_UUID" && "$_L299_PIPELINE_UUID" != "$SESSION_ID" ]]; t
       >> "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${SESSION_ID}/logs/mcp_ondemand_allow.log" 2>/dev/null || true
     exit 0
   fi
+  # [L299-WEBFETCH 2026-11-11] 팀원도 내장 web-fetch 는 name·team_name 없는 일반 서브에이전트로 띄울 수 있다(pd-38 인계).
+  #   조건: subagent_type 정확히 web-fetch(대소문자 변형 불가), tool_input.name·team_name 비어 있음, prompt 에 PIPELINE_UUID= 없음.
+  #   내장 에이전트라 정의 파일 검사는 없다. 그 밖의 하위 Agent 는 아래 차단 그대로다.
+  if [[ "$SUBAGENT_TYPE" == "web-fetch" && -z "$_MCP_OD_NAME" && -z "$_MCP_OD_TEAM" && "$PROMPT" != *"PIPELINE_UUID="* ]]; then
+    mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${SESSION_ID}/logs" 2>/dev/null || true
+    echo "$(date -Iseconds)|ALLOW_WEBFETCH_L299|pipeline_uuid=${_L299_PIPELINE_UUID}|subagent_type=${SUBAGENT_TYPE}" \
+      >> "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${SESSION_ID}/logs/webfetch_allow.log" 2>/dev/null || true
+    exit 0
+  fi
   source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/write_error.sh" 2>/dev/null || true
   log_hook_error "HOOK_BLOCK_SUBAGENT_SPAWN_L299" "Agent" "팀에이전트(pipeline_uuid=${_L299_PIPELINE_UUID})가 하위 Agent spawn 시도 (L-299)" "${SESSION_ID}" 2>/dev/null || true
   echo '{"decision":"block","reason":"🚫 [L-299] 팀에이전트는 하위 Agent를 직접 spawn할 수 없습니다. 메인(team-lead)에게 SPAWN_REQUEST로 위임하세요."}' | tee /dev/stderr

@@ -476,7 +476,7 @@ def read_role_raw(sid):
     rid, area, name = parse_value(best)
     if rid not in role_ids():
         return None
-    return join_value(rid, area, name if rid != "all" else "")
+    return join_value(rid, area if rid != "all" else "", name)
 
 
 def current_role(sid):
@@ -642,7 +642,7 @@ def check_dup(project, value, exclude_key=None, exclude_tokens=()):
     - 있고 같은 이름까지 겹치면 NAME_TAKEN.
     """
     rid, _, name = parse_value(value)
-    if rid == "all":
+    if rid == "all" and not name:  # 이름 없는 all 다중 세션은 그대로 허용(NAME_REQUIRED 없음)
         return
     same = same_area_idents(project, value, exclude_key, exclude_tokens)
     if not same:
@@ -989,9 +989,9 @@ def normalize_value(text, root=None, project=None, exclude_key=None, keep_area=N
     rp = load_paths(root) if root else None
     defined = areas_of(rp, rid)
     if rid == "all":
-        if area or name:
-            raise RoleError("AREA_UNDEFINED all 롤은 영역·에이전트명을 갖지 않는다")
-        return "all"
+        if area:
+            raise RoleError("AREA_UNDEFINED all 롤은 영역을 갖지 않는다(에이전트명 all#이름 은 허용)")
+        return join_value("all", "", name)
     if area:
         for a in defined:
             if a["name"].lower() == area.lower():
@@ -1150,13 +1150,14 @@ def cmd_set(a):
             if others:  # singleton 롤은 이름을 붙여 병행하는 우회도 막는다(NAME_REQUIRED 보다 먼저 판정)
                 raise RoleError("SINGLETON_ROLE %s 롤은 프로젝트당 활성 세션 1개만 허용합니다. 이미 활성: %s"
                                 % (rid0, ", ".join(others)))
-        if rid0 != "all" and prev != value:  # 이미 이 값을 쓰는 중인 자기 재지정은 중복으로 보지 않는다
+        named = rid0 != "all" or bool(name_of(value))  # 이름 붙은 all(all#이름)은 이름 중복 판정·레지스트리 대상이다
+        if named and prev != value:  # 이미 이 값을 쓰는 중인 자기 재지정은 중복으로 보지 않는다
             check_dup(project, value, my_key, toks)
         write_role_files(sid, value, a.base)
         if my_key and pid:
             _live_upsert(project, tsess, pane, pid, value)
             drop_reservation(sid, project)
-        elif rid0 != "all":
+        elif named:
             make_reservation(sid, project, value, a.base, getattr(a, "holder_pid", None))
         else:
             drop_reservation(sid, project)
@@ -1200,8 +1201,6 @@ def cmd_agent(a):
         print("AGENT_NAME %s" % (cur_name or "(없음)"))
         print("ROLE %s" % cur)
         return 0
-    if rid == "all":
-        raise RoleError("AGENT_NO_ROLE all 롤에는 에이전트명을 붙일 수 없습니다 — 먼저 /orole 로 롤을 고르세요")
     new_name = "" if a.clear else check_name(" ".join(a.name))
     if new_name == cur_name:
         print("AGENT_UNCHANGED %s" % cur)
@@ -1260,7 +1259,7 @@ def _live_upsert(project, tsess, pane, pid, value):
     key = live_key(tsess, pane)
     path = os.path.join(live_dir(project), key + ".json")
     rid, area = split_value(value)
-    if rid == "all":
+    if rid == "all" and not name_of(value):  # 이름 없는 all 은 레지스트리에 두지 않는다(all#이름 은 이름 중복 판정용으로 둔다)
         try:
             os.unlink(path)
         except OSError:

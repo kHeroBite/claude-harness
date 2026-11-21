@@ -650,8 +650,12 @@ printf -v _TB_REMS '%d.%06d' $(( _TB_REM / 1000000 )) $(( _TB_REM % 1000000 ))
 # [사이클206 누수 수정] 종전 `( sleep R; kill -USR1 $$ ) &` 는 아래 `kill $_TB_TIMER` 가 서브셸만 죽여 sleep 이 고아로 남았다
 #   (예산 590 hook 마다 10분짜리 sleep 1개 — 실측 220여 개. 래퍼가 상속한 fd(guard_promote.lock 등)까지 물고 있어 promote lock_timeout 유발).
 #   타이머 서브셸이 sleep pid 를 들고 TERM 에서 함께 죽인다. sleep 이 끝까지 가면 종전대로 USR1 을 보낸다.
-( _tb_s=""; trap '[[ -n "$_tb_s" ]] && kill "$_tb_s" 2>/dev/null; exit 0' TERM
+# [D-2 2026-11-18] 종전 trap 은 `sleep &` 와 `_tb_s=$!` 사이에 TERM 이 오면 빈 _tb_s 를 보고 그냥 끝나 sleep 이 고아로 남았다
+#   (빠른 hook 6병렬×300회 중 4건 실측). sleep 을 띄우기 전에는 TERM 을 표식만 남기게 하고, pid 를 저장한 뒤 trap 을 바꾸고 표식을 확인한다.
+( _tb_s=""; _tb_q=0; trap '_tb_q=1' TERM
   sleep "$_TB_REMS" & _tb_s=$!
+  trap 'kill "$_tb_s" 2>/dev/null; exit 0' TERM
+  (( _tb_q == 1 )) && { kill "$_tb_s" 2>/dev/null; exit 0; }
   wait "$_tb_s" && kill -USR1 $$ ) < /dev/null > /dev/null 2>&1 &
 _TB_TIMER=$!
 
@@ -676,8 +680,11 @@ if (( _TB_OVER == 1 )) && kill -0 "$_TB_BODY" 2>/dev/null && _tb_hold_target; th
   if (( _TB_GRACE_US >= 50000 )); then
     printf -v _TB_REMS '%d.%06d' $(( _TB_GRACE_US / 1000000 )) $(( _TB_GRACE_US % 1000000 ))
     _TB_OVER=0
-    ( _tb_s=""; trap '[[ -n "$_tb_s" ]] && kill "$_tb_s" 2>/dev/null; exit 0' TERM
+    # [D-2 2026-11-18] 5절 타이머와 같은 TERM 경합 수정(sleep pid 저장 전 TERM 은 표식으로 받는다)
+    ( _tb_s=""; _tb_q=0; trap '_tb_q=1' TERM
       sleep "$_TB_REMS" & _tb_s=$!
+      trap 'kill "$_tb_s" 2>/dev/null; exit 0' TERM
+      (( _tb_q == 1 )) && { kill "$_tb_s" 2>/dev/null; exit 0; }
       wait "$_tb_s" && kill -USR1 $$ ) < /dev/null > /dev/null 2>&1 &
     _TB_TIMER=$!
     wait "$_TB_BODY"; _TB_RC=$?

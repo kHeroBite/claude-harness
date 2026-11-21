@@ -66,7 +66,18 @@ JOURNAL="$LOGD/guard_promote.journal"
 FP="$LOGD/guard_promote.fp"
 REGSHA="$LOGD/guard_promote.regsha"
 LOCK="$LOGD/guard_promote.lock"
-TEST_TIMEOUT=300
+# [gptimeout 2026-11-20] E1: 시험 제한 시간(초)은 환경변수 GP_TEST_TIMEOUT 으로 조정한다 — 미설정·숫자 아님은 기본 900,
+#   300 미만은 300, 3600 초과는 3600 으로 고정한다. 대기 시간만 바뀌고 판정 로직은 그대로다(이 값은 run_test 한 곳만 쓴다)
+TEST_TIMEOUT=900
+_gp_tt="${GP_TEST_TIMEOUT:-}"
+case "$_gp_tt" in
+  ''|*[!0-9]*) ;;
+  *) while [ "${#_gp_tt}" -gt 1 ] && [ "${_gp_tt#0}" != "$_gp_tt" ]; do _gp_tt="${_gp_tt#0}"; done
+     if [ "${#_gp_tt}" -gt 5 ] || [ "$_gp_tt" -gt 3600 ]; then TEST_TIMEOUT=3600
+     elif [ "$_gp_tt" -lt 300 ]; then TEST_TIMEOUT=300
+     else TEST_TIMEOUT="$_gp_tt"; fi ;;
+esac
+unset _gp_tt
 WORK=""
 WV=""
 WV_PFAIL=""

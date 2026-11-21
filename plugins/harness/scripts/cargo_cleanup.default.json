@@ -1,0 +1,15 @@
+{
+  "roots": ["~/oh-spike", "~/Project"],
+  "max_depth": 6,
+  "exclude": ["~/.cargo", "~/.rustup", "~/.cache", "~/.claude"],
+  "exclude_names": [".git", "node_modules", "registry"],
+  "preserve": ["~/oh-spike/target-b4-shared", "~/oh-spike/target-otest-1"],
+  "keep_marker": ".keep-target",
+  "idle_hours": 48,
+  "pressure": {
+    "idle_hours": 12,
+    "min_free_gib": {"/mnt/c": 30},
+    "min_free_pct": {"/": 10}
+  },
+  "skip_fstypes": ["9p", "drvfs", "v9fs", "cifs", "smb3", "nfs", "nfs4", "fuse", "fuse.sshfs"]
+}

@@ -361,6 +361,24 @@ if [[ -f "$_PATH" && -r "$_PATH" ]] && jq -e '.locked == true' "$_PATH" >/dev/nu
       [($_old[0].acceptance // []) | if type == "array" then .[] else empty end | (.id? // null) | tostring] as $o
       | (.acceptance // []) | if type == "array" then .[] else empty end | select(type == "object")
       | select(((.id // null) | tostring) as $i | ($o | index($i)) == null)' 2>/dev/null) || _APPEND_ITEMS=""
+  # [TODO-066 B] 완료 보관 계약 교체 — 아래 셋이 모두 맞으면 새 계약으로 보고 새 id 항목을 F-GOALAS-8 대상에서 뺀다.
+  #   ① 도구 mcp__oio__file_write ② 디스크 goal_id ≠ 새 goal_id(둘 다 비지 않음, 옛 id 는 [A-Za-z0-9_.-]+)
+  #   ③ <goal.json 폴더>/goal_<옛 goal_id>_completed.json 이 있고 디스크 goal.json 과 바이트가 같다(cmp -s)
+  #   뺀 항목은 신규 계약과 같은 검사(6단계 F-GOALAS-1·2·5, F-GOALAS-3·4·7 전 항목)를 받는다. 단 blocked·blocked_by 가
+  #   아닌데 auto_script 가 빈 새 항목은 판정 수단이 없으므로 F-GOALAS-8 에 남긴다. 하나라도 빠지면 종전 판정 그대로다.
+  #   교체 허가 자체(사본 mtime·state·호출자)는 write_guard F-GOAL-1 이 맡는다 — 이 hook 은 허가하지 않는다.
+  if [[ -n "$_APPEND_ITEMS" && "$_TOOL" == "mcp__oio__file_write" ]]; then
+    _RP_OLD=$(jq -r '.goal_id // empty | tostring' "$_PATH" 2>/dev/null) || _RP_OLD=""
+    _RP_NEW=$(echo "$_CONTENT" | jq -r '.goal_id // empty | tostring' 2>/dev/null) || _RP_NEW=""
+    if [[ -n "$_RP_OLD" && -n "$_RP_NEW" && "$_RP_OLD" != "$_RP_NEW" && "$_RP_OLD" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+      _RP_CP="$(dirname "$_PATH")/goal_${_RP_OLD}_completed.json"
+      if [[ -f "$_RP_CP" ]] && cmp -s -- "$_RP_CP" "$_PATH"; then
+        _RP_KEEP=$(printf '%s\n' "$_APPEND_ITEMS" | jq -c 'select((((.status // "open") | tostring) | IN("blocked", "blocked_by")) | not) | select(((.auto_script // "") | tostring | test("\\S")) | not)' 2>/dev/null) || _RP_KEEP="$_APPEND_ITEMS"
+        _log "REPLACE old=${_RP_OLD} new=${_RP_NEW} F-GOALAS-8 제외(신규 계약 검사로 전환) 남김=$(printf '%s\n' "$_RP_KEEP" | jq -r '.id // "?" | tostring' 2>/dev/null | paste -sd ',' - 2>/dev/null)"
+        _APPEND_ITEMS="$_RP_KEEP"
+      fi
+    fi
+  fi
   if [[ -n "$_APPEND_ITEMS" ]]; then
     _APPEND_IDS=$(printf '%s\n' "$_APPEND_ITEMS" | jq -r '.id // "?" | tostring' 2>/dev/null | paste -sd ',' - 2>/dev/null | sed 's/,/, /g')
   fi
@@ -426,6 +444,39 @@ fi
 
 # ── 3d. F-GOALAS-7 (goal.json — locked 무관, 정적 모드 포함) ─────────────
 _f_goalas7 "$_SCOPE_ACC"
+
+# ── 3d-2. F-GOALAS-12 (D-2, 2026-11-13): acceptance timeout_sec 범위 검사 — locked 무관, 정적 모드 포함 ──
+#   timeout_sec 키가 있는 항목은 정수 6~_GAS12_MAX(=실행부 GAS_LONG_MAX) 여야 한다. 아니면 기록 시점에 차단한다.
+#   이유: 공용 실행부(lib/goal_autoscript_run.sh gas_long_spec)는 범위 밖 값을 선언 오류 = 판정불가(UNDET)로 처리한다.
+#         그런데 이 가드의 gas_eval 은 디스크 goal.json 을 읽어 긴 항목을 찾으므로, 새로 쓰는 내용의 timeout_sec 를
+#         한 번도 보지 않았다. 잠긴 계약은 F-GOAL-1 로 고칠 수 없어 그 항목이 영구 UNDET 가 됐다(ai-3d 통지, D-2 재현).
+#   범위: 디스크 acceptance 에 글자까지 같은 항목이 있으면 건너뛴다(이미 잠긴 옛 항목에 소급하지 않는다 —
+#         덧붙이기·unlock 정리 경로를 막지 않기 위해서다). 새 항목·바뀐 항목만 본다. jq 오류는 fail-open(빈 값).
+#   한계: cache_inputs 형식·파일 실존은 보지 않는다(실행부가 판정불가로 2차 방어). 상한을 바꾸면 lib 와 함께 바꾼다.
+_GAS12_MAX=600
+_OLD12='[]'
+if [[ -s "$_PATH" ]]; then
+  _OLD12=$(jq -c '[(.acceptance? // []) | if type == "array" then .[] else empty end | tojson]' "$_PATH" 2>/dev/null) || _OLD12='[]'
+  [[ -n "$_OLD12" ]] || _OLD12='[]'
+fi
+_BAD12=$(echo "$_CONTENT" | jq -r --argjson o "$_OLD12" --argjson mx "$_GAS12_MAX" '
+  [ (.acceptance? // []) | if type == "array" then .[] else empty end
+    | select(type == "object" and has("timeout_sec"))
+    | select((tojson as $j | $o | any(.[]; . == $j)) | not)
+    | select(((.timeout_sec | type) == "number" and .timeout_sec == (.timeout_sec | floor)
+              and .timeout_sec >= 6 and .timeout_sec <= $mx) | not)
+    | "\((.id // "?") | tostring)=\(.timeout_sec | tojson)" ] | join(", ")' 2>/dev/null) || _BAD12=""
+if [[ -n "$_BAD12" ]]; then
+  _REASON12="⛔ [F-GOALAS-12] acceptance 항목의 timeout_sec 가 허용 범위(정수 6~${_GAS12_MAX}) 밖입니다: ${_BAD12}
+   공용 실행부는 범위 밖 timeout_sec 를 선언 오류로 보고 그 항목을 판정불가(UNDET)로만 냅니다. 잠긴 뒤에는 고칠 수 없습니다.
+   → 6~${_GAS12_MAX} 사이 정수로 고치거나, 긴 판정이 필요 없으면 timeout_sec·cache_inputs 를 빼십시오.
+   대상 경로: ${_PATH} (도구: ${_TOOL})
+→ 비상 시: hooks/DISABLE_GOAL_AUTOSCRIPT_GUARD 파일 생성으로 우회 가능. (차단 코드 F-GOALAS-12)"
+  _log "BLOCK F-GOALAS-12 ids=${_BAD12} tool=${_TOOL} static=${_STATIC}"
+  jq -cn --arg r "$_REASON12" '{decision:"block", reason:$r}' 2>/dev/null \
+    || echo '{"decision":"block","reason":"acceptance timeout_sec 가 허용 범위(6~600) 밖입니다 (F-GOALAS-12)."}'
+  exit 2
+fi
 
 # ── 3g. F-GOALAS-9 (사이클203): 빈 acceptance 항목 차단 — locked 무관, 정적 모드 포함 ──
 #   open(status 없음 포함) 항목은 auto_script 가 공백 아닌 문자열이어야 한다(desc 는 요구하지 않는다 — 한계).
@@ -697,7 +748,14 @@ while IFS= read -r _ITEM; do
     fi
   elif [[ "$_GRC" -eq 3 ]]; then
     # 판정불가 — 판정 스크립트 파일 부재 등. F-GOALAS-5 경고(계약 시점에는 스크립트가 아직 없을 수 있다)
-    _UNDET_IDS="${_UNDET_IDS}${_UNDET_IDS:+, }${_ID}"
+    # [C4 2026-11-17] 판정불가 종류 라벨 — GAS_UNDET_KIND(noscript|timeout|input|그 외)를 id 뒤에 붙인다(판정·rc 무변경)
+    case "${GAS_UNDET_KIND:-}" in
+      noscript) _UK="부재" ;;
+      timeout)  _UK="시간 초과" ;;
+      input)    _UK="입력 오류" ;;
+      *)        _UK="판정불가" ;;
+    esac
+    _UNDET_IDS="${_UNDET_IDS}${_UNDET_IDS:+, }${_ID}(${_UK})"
     _log "UNDET id=${_ID} 판정불가 — ${GAS_DETAIL}"
   fi
 done < <(echo "$_CONTENT" | jq -c '(.acceptance // [])[]' 2>/dev/null)
@@ -737,7 +795,7 @@ fi
 
 # ── 8b. (사이클168) F-GOALAS-5: 계약 시점 판정불가 — 경고만 ──────────────
 if [[ -n "$_UNDET_IDS" ]]; then
-  echo "⚠️ [F-GOALAS-5] 계약 시점 판정불가(스크립트 파일 부재): ${_UNDET_IDS} — 판정 스크립트를 먼저 만든 뒤 계약을 쓰십시오."
+  echo "⚠️ [F-GOALAS-5] 계약 시점 판정불가: ${_UNDET_IDS} — 부재는 판정 스크립트를 먼저 만든 뒤 계약을 쓰고, 시간 초과는 계약 시점 5초 제한 때문이며 실행부(done_gate·oto)가 긴 예산으로 판정하고, 입력 오류는 auto_script·cache_inputs 선언을 고치십시오."
   echo "   판정불가는 PASS 가 아닙니다. 실행부(done_gate·oto)는 이 상태를 차단합니다."
 fi
 

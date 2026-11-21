@@ -1,6 +1,6 @@
 ---
 name: odev_impact
-description: "영향도 분석. 심볼/인터페이스 참조 추적, 누락 수정 감지. Auto-activates when: interface/signature changes, shared module changes."
+description: "영향도 분석. 심볼/인터페이스 참조 추적, 누락 수정 감지."
 invocation:
   user_callable: false
   pipeline_callable: true

@@ -18,6 +18,9 @@
 #   이 서명 상한과 공식 8회 연속 상한이 무한 차단을 막는다.
 # 비상 스위치 없음: 에이전트가 만들 수 있는 파일은 우회로가 된다. 과차단이면 2회 뒤 탈출한다.
 # 한계: 라벨 존재만 본다. 값의 품질은 판정하지 못한다. 연속 호출의 앞선 호출 누락은 잡지 못한다. 3회차 탈출구가 있다.
+# 판정 lib(2026-11-11, conv_179437747610 (4c)): 판정 함수는 lib/ointaug_judge.py 공유본을 쓴다(F-INTAUG-5 와 같은 규칙).
+#   탐색 순서와 fail-open 은 맨 아래 실행부 주석 참조. 판정 결과·로그 문구·카운터·차단 동작은 옛 사본과 같다
+#   (tests/test_ointaug_judge.sh DIFF-STOP-CUR 가 기준 커밋 bd43d7e1 의 옛 출력과 바이트 비교).
 
 set -u
 
@@ -53,6 +56,8 @@ for _d in "${CLAUDE_CONFIG_DIR:-}/session-env/${UUID}" "${HOME}/.claude/session-
     if [[ -f "${_d}/state" ]]; then SD="$_d"; break; fi
 done
 [[ -z "$SD" ]] && exit 0
+# [INTAUG3-MIDTURN] 메인 턴 종료 시각 — UPS 가 turn_tool_at 과 비교해 턴 중 입력을 가린다. F-INTAUG-4 판정과 무관하다.
+: > "$SD/turn_stop_at" 2>/dev/null || true
 
 # [F-OTEAM] 텍스트로만 답하고 끝내는 경로를 막는다. 인자 없는 호출은 취소가 정상 종료이므로 막지 않고 표식만 지운다.
 #   이 판정은 Skill 호출 전에 끝낸 턴도 잡는다. 2회 뒤 통과는 위 F-INTAUG-4 와 같은 교착 방지다.
@@ -74,38 +79,46 @@ if [[ -f "$SD/oteam_required" && ! -f "$SD/oteam_spawned" ]]; then
     fi
 fi
 
+# [OIA-HYBRID] 전문 적재 표식·경량 증표 유효 판정(ADR-079). 스위치(lib/oia_hybrid.json)는 읽지 않는다 —
+#   스위치를 끈 뒤 남은 경량 증표는 다음 입력의 ointaug_required 갱신으로 무효가 된다.
+#   full_valid: oia_full_loaded 가 일반 파일·비링크 AND oia 스킬 본문(이 스크립트 위치 기준 ../skills/oia/SKILL.md)보다 새것(본문이 없으면 거짓)
+#               AND oia_ctx_reset 이 없거나 그보다 엄격히 새것(같은 mtime·링크·일반 파일 아님은 거짓).
+#   lite_valid: oia_lite_invoked 가 일반 파일·비링크 AND ointaug_required 가 그보다 새것이 아님 AND full_valid.
+#   거짓이면 현행(전문) 판정 그대로다. 두 함수는 if 조건 안에서만 부른다(ERR trap 회피).
+_oh_full_valid() {  # $1=세션 폴더
+  local _f="$1/oia_full_loaded" _r="$1/oia_ctx_reset" _sk
+  [[ -f "$_f" && ! -L "$_f" ]] || return 1
+  _sk=$(realpath -e -- "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/../skills/oia/SKILL.md" 2>/dev/null) || return 1
+  [[ -n "$_sk" && -f "$_sk" && "$_f" -nt "$_sk" ]] || return 1
+  if [[ -e "$_r" || -L "$_r" ]]; then
+    [[ -f "$_r" && ! -L "$_r" && "$_f" -nt "$_r" ]] || return 1
+  fi
+  return 0
+}
+_oh_lite_valid() {  # $1=세션 폴더
+  local _l="$1/oia_lite_invoked" _q="$1/ointaug_required"
+  [[ -f "$_l" && ! -L "$_l" ]] || return 1
+  if [[ -e "$_q" && "$_q" -nt "$_l" ]]; then return 1; fi
+  _oh_full_valid "$1"
+}
+# [OIA-HYBRID] 경량 턴(lite_valid)이면 판정을 judge_lite 로 넘긴다. 서명 재료는 증표의 input_id 다(줄 번호 금지, N9).
+#   input_id 줄이 없거나 형식이 다르면 증표 mtime 으로 대신한다(판정은 그대로 한다).
+_OH_LITE=0
+_OH_LITE_ID=""
+if _oh_lite_valid "$SD"; then
+    _OH_LITE=1
+    _OH_LITE_ID="$(sed -n 's/^input_id=//p' "$SD/oia_lite_invoked" 2>/dev/null | head -n1)" || _OH_LITE_ID=""
+    [[ "$_OH_LITE_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || _OH_LITE_ID="mt$(stat -c %Y "$SD/oia_lite_invoked" 2>/dev/null)"
+fi
+
 PY_SRC="$(cat <<'PYEOF'
-import collections, json, os, re, sys, time
+# 판정 규칙(라벨·턴 경계·호출 탐색)은 공유 lib ointaug_judge.py 가 단일 정본이다. 여기에는 카운터·탈출·사유 문구만 둔다.
+import json, os, sys, time
 
 SD = sys.argv[1]
 LOG = os.path.join(SD, "logs", "ointaug_output_guard.log")
 COUNT = os.path.join(SD, "ointaug_output_block_count")
 ESCAPED = os.path.join(SD, "ointaug_output_escaped")
-TAIL_BYTES = 16 * 1024 * 1024
-TAIL_LINES = 3000
-
-# (표시 이름, 라벨 정규식, 같은 줄 값 필수)
-LABELS = [
-    ("원문", r"원문", True),
-    ("사용자 의도", r"사용자[ \t]*의도", True),
-    ("기술 타당성", r"기술[ \t]*타당성", True),
-    ("확장 키워드", r"확장[ \t]*키워드", True),
-    ("확장 질의", r"확장[ \t]*질의", False),
-    ("대상", r"대상", True),
-    ("조건", r"조건", True),
-    ("성공기준", r"성공[ \t]*기준", True),
-    ("컨텍스트", r"컨텍스트", True),
-]
-NOTIF = ("<teammate-message", "<task-notification", "<cross-session-message",
-         "Another Claude session sent a message", "[Request interrupted")
-NOT_PROMPT = ("Base directory for this skill", "Stop hook feedback", "<system-reminder>")
-OX = re.compile(r"^(?:/(?:[A-Za-z0-9_-]+:)?ox(?:\s|$)|<command-name>/?(?:[A-Za-z0-9_-]+:)?ox</command-name>)")
-# 인자 없는 슬래시 명령: 평문 /이름 한 토큰, 또는 command-name 뒤 command-args 가 비었거나 없는 형식. 비어 있지 않은 command-args 는 real.
-BARE_NAME = r"(?:[A-Za-z0-9_-]+:)?[A-Za-z0-9_-][A-Za-z0-9_:-]*"
-BARE = re.compile(
-    r"/" + BARE_NAME
-    + r"|(?:<command-message>[^<]*</command-message>\s*)?<command-name>/?" + BARE_NAME + r"</command-name>"
-    + r"(?:\s*<command-message>[^<]*</command-message>)?(?:\s*<command-args>\s*</command-args>)?")
 
 
 def log(msg):
@@ -116,173 +129,38 @@ def log(msg):
     except OSError:
         pass
 
-
-def missing_labels(text):
-    out = []
-    for name, rx, need in LABELS:
-        pat = re.compile(r"^[ \t>*\-•·]*(?:\*\*|__)?" + rx + r"(?:\*\*|__)?[ \t]*[:：][ \t]*(?:\*\*|__)?[ \t]*(.*)$", re.M)
-        if not any((not need) or m.group(1).strip() for m in pat.finditer(text)):
-            out.append(name)
-    return out
-
-
-def read_tail(path):
-    size = os.path.getsize(path)
-    with open(path, "rb") as f:
-        if size > TAIL_BYTES:
-            f.seek(size - TAIL_BYTES)
-            f.readline()
-        return list(collections.deque(
-            (ln for ln in f if not ln.startswith(b'{"type":"api-request-blob"')), maxlen=TAIL_LINES))
-
-
-def kind(e):
-    if not isinstance(e, dict) or e.get("isSidechain"):
-        return "skip"
-    t = e.get("type")
-    if t == "system" and e.get("subtype") == "compact_boundary":
-        return "compact"
-    if t == "user" and e.get("isCompactSummary"):
-        return "compact"
-    if t == "attachment" or isinstance(e.get("attachment"), dict):
-        a = e.get("attachment") or {}
-        if a.get("type") == "queued_command" and a.get("commandMode", "prompt") == "prompt":
-            return "queued"
-        return "skip"
-    if t in ("assistant", "user"):
-        return t
-    return "skip"
-
-
-def blocks(e):
-    c = (e.get("message") or {}).get("content")
-    if isinstance(c, str):
-        return [{"type": "text", "text": c}]
-    return [b for b in c if isinstance(b, dict)] if isinstance(c, list) else []
-
-
-def prompt_text(e):
-    """user 항목이 입력이면 본문을, 도구 결과·스킬 본문·메타면 None 을 준다."""
-    if e.get("isMeta"):
-        return None
-    bs = blocks(e)
-    if any(b.get("type") == "tool_result" for b in bs):
-        return None
-    t = "\n".join(b.get("text", "") for b in bs if b.get("type") == "text").strip()
-    if not t or t.startswith(NOT_PROMPT):
-        return None
-    return t
-
-
-def classify(t):
-    if t.startswith(NOTIF):
-        return "notif"
-    if OX.match(t):
-        return "ox"
-    return "bare" if BARE.fullmatch(t) else "real"
-
-
-def is_call(b):
-    if b.get("type") != "tool_use" or b.get("name") != "Skill":
-        return False
-    i = b.get("input") or {}
-    return str(i.get("skill") or i.get("skill_name") or "").lstrip("/").rsplit(":", 1)[-1] == "ointaug"
-
-
-def judge(data):
-    """('pass', 코드) 또는 ('block', 서명, 누락 목록)."""
-    tp = data.get("transcript_path") or ""
-    tp = os.path.expanduser(tp) if isinstance(tp, str) else ""
-    if not tp or not os.path.isfile(tp):
-        log("NO_TRANSCRIPT")
-        return ("pass", "no_transcript")
-    lines = read_tail(tp)
-    parsed, bad_after, call_idx, call_block_i = [None] * len(lines), 0, None, None
-    for i in range(len(lines) - 1, -1, -1):
-        try:
-            parsed[i] = json.loads(lines[i])
-        except ValueError:
-            bad_after += 1
-            continue
-        if kind(parsed[i]) == "assistant":
-            hit = [n for n, b in enumerate(blocks(parsed[i])) if is_call(b)]
-            if hit:
-                call_idx, call_block_i = i, hit[-1]
-                break
-    if call_idx is None:
-        if bad_after and bad_after == len(lines):
-            log("PARSE_FAIL all_lines=%d" % bad_after)
-        return ("pass", "no_call")
-    if bad_after:
-        log("PARSE_FAIL after_call=%d" % bad_after)
-        return ("pass", "parse_fail")
-
-    call_blocks = blocks(parsed[call_idx])
-    sig = str(call_blocks[call_block_i].get("id") or "line:%d" % call_idx)
-    texts = [b.get("text", "") for b in call_blocks[call_block_i + 1:] if b.get("type") == "text"]
-    for e in parsed[call_idx + 1:]:
-        k = kind(e)
-        if k == "compact":
-            return ("pass", "compact")
-        if k == "user" and prompt_text(e) is not None:
-            return ("pass", "turn_over")
-        if k == "assistant":
-            texts += [b.get("text", "") for b in blocks(e) if b.get("type") == "text"]
-
-    # 호출이 어떤 입력에 대한 것인지 뒤로 걸어 찾는다. 그 사이 어시스턴트 텍스트(호출 앞 형식 블록)도 화면에 있으므로 모은다(L-1461).
-    before = [b.get("text", "") for b in call_blocks[:call_block_i] if b.get("type") == "text"]
-    opened = None
-    for j in range(call_idx - 1, -1, -1):
-        try:
-            e = json.loads(lines[j])
-        except ValueError:
-            continue
-        k = kind(e)
-        if k == "compact":
-            return ("pass", "compact")
-        if k == "assistant":
-            before = [b.get("text", "") for b in blocks(e) if b.get("type") == "text"] + before
-            continue
-        if k == "queued":
-            t = str(e["attachment"].get("prompt") or "").strip()
-            c = classify(t) if t else "notif"
-            if c in ("ox", "bare"):
-                return ("pass", c)
-            if c == "real":
-                opened = "real"
-                break
-        elif k == "user":
-            t = prompt_text(e)
-            if t is None:
-                continue
-            c = classify(t)
-            if c != "real":
-                return ("pass", c)
-            opened = "real"
-            break
-    if opened is None:
-        return ("pass", "no_opening")
-
-    last = data.get("last_assistant_message")
-    if isinstance(last, str):
-        texts.append(last)
-    miss = missing_labels("\n".join(before + texts))
-    return ("pass", "complete") if not miss else ("block", sig, miss)
-
-
 def main():
+    # 판정 lib 폴더는 bash 실행부가 찾아 OINTAUG_JUDGE_DIR 로 넘긴다. 없거나 import 실패면 로그 1줄 뒤 rc 3(fail-open).
+    jd = os.environ.get("OINTAUG_JUDGE_DIR", "")
+    try:
+        if not jd or not os.path.isfile(os.path.join(jd, "ointaug_judge.py")):
+            raise ImportError("ointaug_judge.py 없음: %s" % (jd or "(빈 경로)"))
+        sys.path.insert(0, jd)
+        import ointaug_judge as J
+    except Exception as ex:
+        log("INTERNAL_ERROR %s: %s" % (type(ex).__name__, ex))
+        return 3
     data = json.loads(sys.stdin.read())
     try:
         wait = float(os.environ.get("OINTAUG_GUARD_RETRY_SLEEP", "0.4"))
     except ValueError:
         wait = 0.4
     # transcript 는 비동기로 기록된다. 차단 판정일 때만 짧게 다시 읽어 지연 오탐을 줄인다.
-    v = judge(data)
+    # [OIA-HYBRID] 경량 턴은 judge_lite(서명 lite:<input_id>). 그 밖은 judge 그대로다.
+    lite = os.environ.get("OINTAUG_LITE") == "1" and hasattr(J, "judge_lite")
+    lite_id = os.environ.get("OINTAUG_LITE_ID", "")
+
+    def _judge():
+        if lite:
+            return J.judge_lite(data, J.STOP_TAIL_BYTES, True, lite_id, log=log)
+        return J.judge(data, J.STOP_TAIL_BYTES, True, log=log)
+
+    v = _judge()
     for _ in range(2):
         if v[0] != "block":
             break
         time.sleep(wait)
-        v = judge(data)
+        v = _judge()
     if v[0] != "block":
         if v[1] == "complete" and os.path.exists(COUNT):
             os.remove(COUNT)
@@ -310,10 +188,20 @@ def main():
     with open(COUNT, "w", encoding="utf-8") as f:
         f.write("%s\n%d\n" % (sig, prior + 1))
     log("BLOCK sig=%s n=%d missing=%s" % (sig, prior + 1, ",".join(miss)))
+    head = "⛔ [F-INTAUG-4] oia 호출 뒤 화면 출력에 필수 항목이 없습니다. 누락: "
+    if sig.startswith("lite:"):
+        # [OIA-HYBRID] 경량 턴: 2회차는 1줄(R8), 1회차는 머리 문장만 다르다
+        if prior >= 1:
+            short = ("⛔ [F-INTAUG-4] 확장 블록 누락 반복(2/2) — 누락: " + ", ".join(miss)
+                     + ". 응답 텍스트로 📌 [oia 확장] 블록 전체를 출력하십시오.")
+            print(json.dumps({"decision": "block", "reason": short}, ensure_ascii=False))
+            return 2
+        head = "⛔ [F-INTAUG-4] 이번 입력의 화면 출력에 oia 확장 블록 필수 항목이 없습니다(Skill 호출 없이 처리하는 입력도 블록은 필수). 누락: "
     reason = (
-        "⛔ [F-INTAUG-4] ointaug 호출 뒤 화면 출력에 필수 항목이 없습니다. 누락: " + ", ".join(miss) + ". "
+        head + ", ".join(miss) + ". "
+        "thinking(생각) 안에 쓴 구상은 화면 출력이 아닙니다. 형식 블록은 응답 텍스트로 내야 합니다. "  # [OIA-DUAL] B2-11
         "빠진 라벨만 덧붙이지 말고 아래 형식 전체를 지금 출력하십시오. 라벨은 줄 맨 앞에 `라벨:` 로 쓰고 값을 같은 줄에 적습니다.\n"
-        "📌 [ointaug 확장]\n원문: {사용자 원문 전체}\n사용자 의도: {1줄}\n기술 타당성: {가능/불가능/부분가능} — {근거 1줄}\n"
+        "📌 [oia 확장]\n원문: {사용자 원문 전체}\n사용자 의도: {1줄}\n기술 타당성: {가능/불가능/부분가능} — {근거 1줄}\n"
         "확장 키워드: {쉼표 나열}\n\n확장 질의:\n{최소 3줄}\n- 대상: {…}\n- 조건: {…}\n- 성공기준: {…}\n- 컨텍스트: {…}"
     )
     print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
@@ -329,10 +217,24 @@ sys.exit(rc)
 PYEOF
 )"
 
-OUT="$(python3 -B -c "$PY_SRC" "$SD" <<<"$INPUT" 2>/dev/null)"
+# 판정 lib 탐색(F5): 스크립트 자기 위치/lib → CLAUDE_CONFIG_DIR/hooks/lib → ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib 순서로 첫 존재 폴더를 넘긴다.
+#   플러그인 설치본·/tmp/cc-… 설정 폴더 세션도 자기 위치 lib 로 찾는다.
+#   못 찾거나 import 실패면 PY_SRC 가 logs/ointaug_output_guard.log 에 INTERNAL_ERROR 1줄을 남기고 rc 3 → 아래에서 stderr 경고 1줄 뒤 통과(fail-open).
+#   Stop hook 이 rc 0 일 때 stderr 는 사용자·모델 화면에 보이지 않는다. 실효 신호는 로그 줄이고 stderr 는 수동 실행·디버그용 보조다.
+_JD=""
+for _c in "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/lib" \
+          "${CLAUDE_CONFIG_DIR:+${CLAUDE_CONFIG_DIR}/hooks/lib}" \
+          "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib"; do
+    if [[ -n "$_c" && -f "$_c/ointaug_judge.py" ]]; then _JD="$_c"; break; fi
+done
+
+OUT="$(OINTAUG_LITE="$_OH_LITE" OINTAUG_LITE_ID="$_OH_LITE_ID" OINTAUG_JUDGE_DIR="$_JD" python3 -B -c "$PY_SRC" "$SD" <<<"$INPUT" 2>/dev/null)"
 RC=$?
 if [[ "$RC" -eq 2 && -n "$OUT" ]]; then
     printf '%s\n' "$OUT"
     exit 2
+fi
+if [[ "$RC" -eq 3 ]]; then
+    printf '⚠️ [F-INTAUG-4] 판정 lib 를 찾지 못해 이번 턴 대조를 건너뜀: %s\n' "${_JD:-(탐색 3곳 모두 없음)}" >&2
 fi
 exit 0

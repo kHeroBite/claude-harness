@@ -1,6 +1,6 @@
 ---
 name: otest_log
-description: "로그 분석 서브스킬 — 빌드 출력, 런타임 로그, stderr 분석. 에러/경고 패턴 감지, 스택 트레이스 파싱. otest Phase 2에서 호출. Auto-activates when: otest Phase 2 log analysis needed."
+description: "로그 분석 서브스킬 — 빌드 출력, 런타임 로그, stderr 분석. 에러/경고 패턴 감지, 스택 트레이스 파싱. otest Phase 2에서 호출."
 invocation:
   user_callable: false
   pipeline_callable: true
@@ -17,7 +17,8 @@ invocation:
 ```yaml
 UUID_결정:
   UUID=$PIPELINE_UUID
-  mcp__oio__bash_exec(command='mkdir -p $HOME/.claude/session-env/${UUID}/{logs,evidence}')
+  # bash_exec 는 dash 라 {a,b} 중괄호 확장이 안 된다(리터럴 폴더 생성) — 경로를 하나씩 쓴다
+  mcp__oio__bash_exec(command='S=$HOME/.claude/session-env/${UUID}; mkdir -p "$S/logs" "$S/evidence"')
 
 팀에이전트_UUID_규칙: PIPELINE_UUID 환경변수 값을 그대로 사용. resolve_uuid() 호출 금지.
 ```

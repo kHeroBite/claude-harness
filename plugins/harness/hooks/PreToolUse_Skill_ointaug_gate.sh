@@ -1,6 +1,6 @@
 #!/bin/bash
 # PreToolUse_Skill_ointaug_gate.sh — PreToolUse:Skill hook
-# 목적: IDLE 상태에서 ointaug 미경유 파이프라인 스킬 호출을 물리 차단 (F-INTAUG-1)
+# 목적: IDLE 상태에서 oia(구 이름 ointaug) 미경유 파이프라인 스킬 호출을 물리 차단 (F-INTAUG-1)
 #
 # 배경 (2026-09-02 실사고):
 #   UserPromptSubmit.sh:174 가 "📌 [ointaug 필수]" 를 출력했음에도 메인이 이를 무시하고
@@ -21,8 +21,79 @@
 trap 'exit 0' ERR
 INPUT=$(timeout 5 cat 2>/dev/null) || INPUT=""
 SKILL_NAME=$(echo "$INPUT" | jq -r '(.tool_input.skill // .tool_input.skill_name // empty)' 2>/dev/null)
+SKILL_RAW="$SKILL_NAME"
 SKILL_NAME="${SKILL_NAME##*:}"
 [[ -z "$SKILL_NAME" ]] && exit 0
+
+# ─── [OIA-DUAL N05·추가01·추가09] Skill 호출 결합 oia_bind_<tool_use_id> 기록 (모든 Skill, 아래 F-INTAUG-1 판정과 별개) ───
+#   PostToolUse_Skill_ointaug_format.sh 는 증표의 input_id 를 이 결합 파일에서만 읽는다(실행 도중 새 입력이 와도 새 입력을 인증하지 않음).
+#   쓰기: 같은 디렉터리 임시 파일 → ln 하드링크(create-only, 이미 있으면 덮지 않음).
+#   포인터(oia_gen_ptr) 있음: 결합 = 포인터의 input_id·gen. 기존 결합과 input_id·gen 이 같으면 no-op, 다르면 이 Skill 호출을 거절(rc 2) + 로그.
+#   포인터 없음(B3 세대 게시 전·기존 세션): 결합 = legacy(entry_required 의 input_id + 구 요구 표식·기준점 mtime).
+#     이때는 거절하지 않고 첫 결합을 유지한다(create-only 는 같은 tool_use_id 중복 방지에만 쓴다). 판정은 구 경로 그대로다.
+#   메인 세션(state 있음)만 쓴다. 팀원·서브에이전트(PIPELINE_UUID·agent_id)는 쓰지 않는다. 결합 실패는 판정에 영향 없음.
+_oia_bind() {
+  source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/session_id.sh" 2>/dev/null || return 0
+  resolve_uuid "$INPUT" || return 0
+  [[ -n "$UUID" ]] || return 0
+  if [[ -n "${PIPELINE_UUID:-}" && "${PIPELINE_UUID:-}" != "$MY_UUID" ]] || [[ "$MY_UUID" != "$UUID" ]]; then return 0; fi
+  local _aid
+  _aid=$(printf '%s' "$INPUT" | jq -r '.agent_id // empty' 2>/dev/null) || _aid=""
+  [[ -z "$_aid" ]] || return 0
+  local _sd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}" _tu="" _f _tmp _ii="" _gn="" _lg=1 _body _oii _ogn _ptr
+  [[ -f "${_sd}/state" ]] || return 0
+  _tu=$(printf '%s' "$INPUT" | jq -r '.tool_use_id // empty' 2>/dev/null) || return 0
+  [[ "$_tu" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || return 0
+  _f="${_sd}/oia_bind_${_tu}"
+  _ptr="${_sd}/oia_gen_ptr"
+  # 포인터 형식(B3 odev-1 확정): key=value 줄, 순서 무관, 모르는 key 무시. input_id [0-9]+-[0-9]+·gen [0-9]+ fullmatch,
+  #   같은 key 2회 이상이면 손상 → 손상·부재는 legacy 로 처리한다(거절하지 않는다).
+  if [[ -f "$_ptr" ]] && [[ "$(grep -c '^input_id=' "$_ptr" 2>/dev/null)" == 1 && "$(grep -c '^gen=' "$_ptr" 2>/dev/null)" == 1 ]]; then
+    _ii=$(sed -n 's/^input_id=//p' "$_ptr" 2>/dev/null | head -n1) || _ii=""
+    _gn=$(sed -n 's/^gen=//p' "$_ptr" 2>/dev/null | head -n1) || _gn=""
+    if [[ "$_ii" =~ ^[0-9]+-[0-9]+$ && "$_gn" =~ ^[0-9]+$ ]]; then _lg=0; else _ii=""; _gn=""; fi
+  fi
+  if (( _lg == 0 )); then
+    _body=$(printf 'input_id=%s\ngen=%s\nlegacy=0\ntool_use_id=%s' "$_ii" "$_gn" "$_tu")
+  else
+    if [[ -r "${_sd}/entry_required" ]]; then
+      _ii=$(sed -n 's/^input_id=//p' "${_sd}/entry_required" 2>/dev/null | head -n1) || _ii=""
+    fi
+    _body=$(printf 'input_id=%s\ngen=\nlegacy=1\nreq_mtime=%s\noi_req_mtime=%s\nbase_mtime=%s\ntool_use_id=%s' "$_ii" \
+      "$(stat -c %.9Y "${_sd}/ointaug_required" 2>/dev/null)" "$(stat -c %.9Y "${_sd}/oi_required" 2>/dev/null)" \
+      "$(stat -c %.9Y "${_sd}/last_prompt_epoch" 2>/dev/null)" "$_tu")
+  fi
+  _tmp="${_sd}/.oia_bind_${_tu}.tmp.$$"
+  if ! printf '%s\n' "$_body" > "$_tmp" 2>/dev/null; then
+    rm -f "$_tmp" 2>/dev/null
+    return 0
+  fi
+  if ln -T "$_tmp" "$_f" 2>/dev/null; then
+    rm -f "$_tmp" 2>/dev/null
+    find "$_sd" -maxdepth 1 -name 'oia_bind_*' -mmin +1440 -delete 2>/dev/null
+    return 0
+  fi
+  rm -f "$_tmp" 2>/dev/null
+  [[ -f "$_f" ]] || return 0
+  if (( _lg )); then return 0; fi
+  _oii=$(sed -n 's/^input_id=//p' "$_f" 2>/dev/null | head -n1) || _oii=""
+  _ogn=$(sed -n 's/^gen=//p' "$_f" 2>/dev/null | head -n1) || _ogn=""
+  if [[ "$_oii" == "$_ii" && "$_ogn" == "$_gn" ]]; then return 0; fi
+  mkdir -p "${_sd}/logs" 2>/dev/null
+  printf '%s BIND_CONFLICT tool_use_id=%s old=%s/%s new=%s/%s skill=%s\n' "$(date -Iseconds 2>/dev/null)" "$_tu" "$_oii" "$_ogn" "$_ii" "$_gn" "$SKILL_RAW" \
+    >> "${_sd}/logs/oia_bind.log" 2>/dev/null
+  printf '%s gate=F-INTAUG-1 kind=bind tool=Skill tool_use_id=%s input_id=%s skill=%s\n' "$(date -Iseconds 2>/dev/null)" "$_tu" "${_ii:--}" "$SKILL_RAW" \
+    >> "${_sd}/logs/old_gate_block.log" 2>/dev/null
+  return 3
+}
+_oia_bind && _OB_RC=0 || _OB_RC=$?
+if [[ "$_OB_RC" == "3" ]]; then
+  cat <<EOF >&2
+⛔ [F-INTAUG-1] Skill 결합 충돌 — Skill('${SKILL_RAW}') 실행 전에 새 사용자 입력이 도착해 이 호출이 어느 입력의 것인지 정할 수 없다.
+조치: 같은 Skill('${SKILL_RAW}') 를 다시 호출하라(새 호출은 새 tool_use_id 로 새 결합을 만든다).
+EOF
+  exit 2
+fi
 
 # 차단 대상 = 파이프라인 진입 스킬만 (화이트리스트 방식이 아니라 대상 명시)
 case "$SKILL_NAME" in
@@ -50,9 +121,9 @@ CURRENT_STATE=$(state_read "${SESSION_DIR}/state" 2>/dev/null | awk '{print $1}'
 
 # 마커 확인 — 양쪽 base 모두 인정 (경로 이중화 대응)
 # ★[2026-10-10 사이클174 F-INTAUG-3] 판정 대상을 ointaug_done → ointaug_invoked(hook 이 쓰는 호출 증표)로 교체★
-#   실사고: 메인이 Skill('ointaug') 없이 session_state 로 ointaug_done 을 직접 써서 이 게이트를 통과할 수 있었다.
+#   실사고: 메인이 (당시 이름) ointaug 스킬 호출 없이 session_state 로 ointaug_done 을 직접 써서 이 게이트를 통과할 수 있었다.
 #   ointaug_done 은 메인이 쓰는 파일이라 Skill 호출의 증거가 아니다(L-467 자기신고 판정축과 같은 결함).
-#   ointaug_invoked 는 PostToolUse_Skill_ointaug_format.sh 가 Skill('ointaug') 실행 직후에만 쓰고,
+#   ointaug_invoked 는 PostToolUse_Skill_ointaug_format.sh 가 Skill('oia') 실행 직후에만 쓰고(파일명 불변),
 #   메인의 쓰기·삭제는 PreToolUse_ointaug_turn_gate.sh 가 막는다. 아래 mtime·기준점 판정 로직은 그대로다.
 # 인자 없는 슬래시 명령 면제 — UserPromptSubmit 이 기록한 ointaug_exempt 의 mtime 이 이번 턴 기준점(last_prompt_epoch) 이상이면 통과한다.
 #   미래 mtime(+120초 초과)은 무효로 본다. 판정 정의는 lib/intaug_exempt.sh 한 곳이며 여기서는 재구현하지 않는다.
@@ -66,10 +137,49 @@ if [[ -f "$_EXF" && -f "$_EXB" ]]; then
     exit 0
   fi
 fi
+# [OIA-DUAL] 신 면제 표식 oia_exempt 도 같은 규칙으로 인정한다(UPS 가 ointaug_exempt 와 같은 시점·같은 내용으로 쓴다)
+_EXF2="${SESSION_DIR}/oia_exempt"
+if [[ -f "$_EXF2" && -f "$_EXB" ]]; then
+  _EXT=$(stat -c %Y "$_EXF2" 2>/dev/null) || _EXT=""
+  _EXBT=$(stat -c %Y "$_EXB" 2>/dev/null) || _EXBT=""
+  _EXNOW=$(date +%s)
+  if [[ "$_EXT" =~ ^[0-9]+$ && "$_EXBT" =~ ^[0-9]+$ ]] && (( _EXT >= _EXBT && _EXT - _EXNOW <= 120 )); then
+    exit 0
+  fi
+fi
 MARK1="${SESSION_DIR}/ointaug_invoked"
 MARK2="$HOME/.claude/session-env/${UUID}/ointaug_invoked"
+# [OIA-DUAL] 신 증표 oia_invoked 도 같은 mtime·기준점 판정으로 인정한다(기준점은 MARK1/MARK2 와 같은 base 쌍)
+MARK3="${SESSION_DIR}/oia_invoked"
+MARK4="$HOME/.claude/session-env/${UUID}/oia_invoked"
+# [OIA-HYBRID] 전문 적재 표식·경량 증표 유효 판정(ADR-079). 스위치(lib/oia_hybrid.json)는 읽지 않는다 —
+#   스위치를 끈 뒤 남은 경량 증표는 다음 입력의 ointaug_required 갱신으로 무효가 된다.
+#   full_valid: oia_full_loaded 가 일반 파일·비링크 AND oia 스킬 본문(이 스크립트 위치 기준 ../skills/oia/SKILL.md)보다 새것(본문이 없으면 거짓)
+#               AND oia_ctx_reset 이 없거나 그보다 엄격히 새것(같은 mtime·링크·일반 파일 아님은 거짓).
+#   lite_valid: oia_lite_invoked 가 일반 파일·비링크 AND ointaug_required 가 그보다 새것이 아님 AND full_valid.
+#   거짓이면 현행(전문) 판정 그대로다. 두 함수는 if 조건 안에서만 부른다(ERR trap 회피).
+_oh_full_valid() {  # $1=세션 폴더
+  local _f="$1/oia_full_loaded" _r="$1/oia_ctx_reset" _sk
+  [[ -f "$_f" && ! -L "$_f" ]] || return 1
+  _sk=$(realpath -e -- "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/../skills/oia/SKILL.md" 2>/dev/null) || return 1
+  [[ -n "$_sk" && -f "$_sk" && "$_f" -nt "$_sk" ]] || return 1
+  if [[ -e "$_r" || -L "$_r" ]]; then
+    [[ -f "$_r" && ! -L "$_r" && "$_f" -nt "$_r" ]] || return 1
+  fi
+  return 0
+}
+_oh_lite_valid() {  # $1=세션 폴더
+  local _l="$1/oia_lite_invoked" _q="$1/ointaug_required"
+  [[ -f "$_l" && ! -L "$_l" ]] || return 1
+  if [[ -e "$_q" && "$_q" -nt "$_l" ]]; then return 1; fi
+  _oh_full_valid "$1"
+}
+# [OIA-HYBRID] MARK5 = 경량 증표 oia_lite_invoked. lite_valid 일 때만 아래 루프에 넣는다(같은 mtime·기준점·미래 거부 판정).
+MARK5="${SESSION_DIR}/oia_lite_invoked"
+_MARKS=("$MARK1" "$MARK2" "$MARK3" "$MARK4")
+if _oh_lite_valid "$SESSION_DIR"; then _MARKS+=("$MARK5"); fi
 NOW=$(date +%s)
-for M in "$MARK1" "$MARK2"; do
+for M in "${_MARKS[@]}"; do
   [[ -f "$M" ]] || continue
   # ★[2026-09-13 사이클127] 첫 줄만 읽는다 — 마커 2~5행에 F-INTAUG-2 형식 증거가 담기기 때문이다.
   #   사이클125 에서 PostToolUse_Skill_ointaug_format.sh(F-INTAUG-2)를 신설하며 마커에
@@ -141,7 +251,7 @@ for M in "$MARK1" "$MARK2"; do
   _BASE1="${SESSION_DIR}/last_prompt_epoch"
   _BASE2="$HOME/.claude/session-env/${UUID}/last_prompt_epoch"
   # 기준점도 마커와 같은 base 쌍에서 읽는다 — 마커가 MARK1 이면 _BASE1 우선, MARK2 면 _BASE2 우선.
-  if [[ "$M" == "$MARK1" ]]; then
+  if [[ "$M" == "$MARK1" || "$M" == "$MARK3" || "$M" == "$MARK5" ]]; then
     _BASE_PRIMARY="$_BASE1"; _BASE_FALLBACK="$_BASE2"
   else
     _BASE_PRIMARY="$_BASE2"; _BASE_FALLBACK="$_BASE1"
@@ -175,14 +285,21 @@ for M in "$MARK1" "$MARK2"; do
   if [[ $AGE -le 600 ]]; then exit 0; fi
 done
 
+# [OIA-DUAL B2-T5] 차단 로그(판정 무변경)
+if mkdir -p "${SESSION_DIR}/logs" 2>/dev/null; then
+  _OG_II=$(sed -n 's/^input_id=//p' "${SESSION_DIR}/entry_required" 2>/dev/null | head -n1) || _OG_II=""
+  _OG_TU=$(printf '%s' "$INPUT" | jq -r '.tool_use_id // empty' 2>/dev/null) || _OG_TU=""
+  printf '%s gate=F-INTAUG-1 kind=entry tool=Skill tool_use_id=%s input_id=%s skill=%s\n' "$(date -Iseconds 2>/dev/null)" \
+    "${_OG_TU:--}" "${_OG_II:--}" "${SKILL_RAW:--}" >> "${SESSION_DIR}/logs/old_gate_block.log" 2>/dev/null || true
+fi
 cat <<EOF >&2
-⛔ [F-INTAUG-1] ointaug 미경유 파이프라인 진입 차단 — Skill('${SKILL_NAME}')
+⛔ [F-INTAUG-1] oia 미경유 파이프라인 진입 차단 — Skill('${SKILL_NAME}')
 
-CLAUDE.md 「ointaug 필수 호출 규칙」: 모든 입력의 첫 번째 행동은 Skill('ointaug') 다.
-UserPromptSubmit.sh 가 출력한 "📌 [ointaug 필수]" 안내를 건너뛰었다.
+CLAUDE.md 「oia 필수 호출 규칙」: 모든 입력의 첫 번째 행동은 Skill('oia') 다.
+UserPromptSubmit.sh 가 출력한 "📌 [oia 필수]" 안내를 건너뛰었다.
 
-조치: 먼저 Skill('ointaug') 를 호출해 확장 질의를 출력한 뒤, 다시 ${SKILL_NAME} 을 호출하라.
-(ointaug 실행 시 마커가 생성되어 이 차단이 자동 해제된다. 이번 턴 기준점 이후 마커는 유휴 시간과
+조치: 먼저 Skill('oia') 를 호출해 확장 질의를 출력한 뒤, 다시 ${SKILL_NAME} 을 호출하라.
+(oia 실행 시 마커가 생성되어 이 차단이 자동 해제된다. 이번 턴 기준점 이후 마커는 유휴 시간과
 무관하게 통과하며, TTL 600초는 기준점 부재/미래 시의 폴백으로만 작동한다.)
 EOF
 exit 2

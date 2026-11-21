@@ -1,6 +1,6 @@
 ---
 name: domain-context7
-description: "Real-time library documentation via Context7 MCP. Auto-activates when: new library, version upgrade, Breaking Changes. 실시간 라이브러리 문서, 버전 업그레이드."
+description: "Real-time library documentation via Context7 MCP. 실시간 라이브러리 문서, 버전 업그레이드."
 invocation:
   user_callable: false
   pipeline_callable: true

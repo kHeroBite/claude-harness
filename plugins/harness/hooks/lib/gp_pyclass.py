@@ -6,7 +6,7 @@
 #
 # 명령 형태(하나라도 어기면 UNSAFE — 호출부 gp_gate 는 종전 판정으로 간다)
 #   P1  python[3[.N]] [-IBSEsuOq…] -c '<코드>' [리터럴 인자…] [2>&1|2>/dev/null|>/dev/null]
-#       큰따옴표 코드는 안에 $ ` \ " 가 없을 때만. 명령 전체가 이 한 호출이어야 한다(; && | 등 다른 명령 없음).
+#       큰따옴표 코드는 안에 이스케이프 안 된 $ ` " 가 없을 때만(\\ \" \$ \` 는 bash 규칙대로 풀어 판정, \<개행>·끝 홀수 역슬래시는 거부). 명령 전체가 이 한 호출이어야 한다(; && | 등 다른 명령 없음).
 #   P2  python[3[.N]] [옵션…] [-] [리터럴 인자…] <<['"]W['"]  ⏎ 본문 ⏎ W   (인용 종결자만 — 비인용은 셸 전개가 있어 UNSAFE)
 #       종결자 줄 뒤에는 빈 줄만 허용. 여는 줄에 다른 것이 없어야 한다.
 #   리터럴 인자는 셸 메타 글자가 없고 보호 토큰·hooks 보호 디렉터리 글자를 품지 않아야 한다(코드가 argv 를 어디에 쓰는지 따지지 않는다).
@@ -213,6 +213,11 @@ class Classifier:
             if isinstance(k, ast.Constant) and isinstance(k.value, str):
                 return self.env.get(k.value)
             return None
+        # ovb8(odev-4m 2026-11-12) E2: 정적으로 확정되는 두 문자열의 덧셈(N + "/t.sh")도 확정 경로로 본다. 합친 문자열에 같은 보호 판정(path_ok)이 그대로 걸린다.
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            lv = self.resolve(node.left, depth + 1)
+            rv = self.resolve(node.right, depth + 1)
+            return None if lv is None or rv is None else lv + rv
         if isinstance(node, ast.Call) and not node.keywords and node.args \
                 and not any(isinstance(a, ast.Starred) for a in node.args):
             ce = self.callee(node.func)
@@ -430,7 +435,7 @@ _PY = r"(?:/usr(?:/local)?/bin/)?python(?:3(?:\.\d+)?)?"
 _OPT = r"(?:[ \t]+-[IBSEsuOq]+)*"
 _LIT = r"(?:[ \t]+(?:[A-Za-z0-9_./:=,+@%-]+|'[^'\n]*'))"
 _RED = r"(?:[ \t]+(?:2>&1|2>/dev/null|>/dev/null|1>/dev/null))*"
-RE_C = re.compile(r"\A[ \t]*" + _ENVP + _PY + _OPT + r"[ \t]+-c[ \t]+(?:'([^']*)'|\"([^\"$`\\]*)\")(" + _LIT + r"*)" + _RED + r"[ \t]*\Z", re.S)
+RE_C = re.compile(r"\A[ \t]*" + _ENVP + _PY + _OPT + r"[ \t]+-c[ \t]+(?:'([^']*)'|\"((?:[^\"$`\\]|\\[\\\"$`]|\\[^\\\"$`\n])*)\")(" + _LIT + r"*)" + _RED + r"[ \t]*\Z", re.S)
 # heredoc 은 스크립트 인자가 없거나 '-' 일 때만 표준 입력이 코드다 — '-' 앞 위치 인자(스크립트·-m 모듈)는 받지 않는다
 RE_H = re.compile(r"\A[ \t]*" + _ENVP + _PY + _OPT + r"(?:[ \t]+-(" + _LIT + r"*))?[ \t]*<<(-?)[ \t]*(['\"])([A-Za-z_][A-Za-z0-9_]*)\4" + _RED + r"[ \t]*\Z")
 
@@ -454,7 +459,8 @@ def extract(cmd):
         raise Unsafe("제어 문자")
     m = RE_C.match(cmd)
     if m:
-        return (m.group(2) if m.group(2) is not None else m.group(3)), m.group(4), env_prefix(m.group(1))
+        code = m.group(2) if m.group(2) is not None else re.sub(r"\\([\\\"$`])", r"\1", m.group(3))
+        return code, m.group(4), env_prefix(m.group(1))
     lines = cmd.split("\n")
     m = RE_H.match(lines[0])
     if not m:

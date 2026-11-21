@@ -68,8 +68,10 @@ def _mirror_state_bases(uuid: str) -> list[str]:
     if _vsmp is not None and not _vsmp(uuid):
         return [os.path.join(SESSION_ENV_BASE, uuid)]
 
+    # [D-4 SM1 2026-11-13] realpath 로 비교한다. CLAUDE_CONFIG_DIR 이 $HOME/.claude 를 가리키는 심링크면
+    #   abspath 로는 다른 base 로 보여 같은 파일을 두 번 원자 교체했다(L-1566 과 같은 계열).
     bases = [os.path.join(SESSION_ENV_BASE, uuid)]
-    if os.path.abspath(SESSION_ENV_BASE) != os.path.abspath(SESSION_ENV_HOME_BASE):
+    if os.path.realpath(SESSION_ENV_BASE) != os.path.realpath(SESSION_ENV_HOME_BASE):
         bases.append(os.path.join(SESSION_ENV_HOME_BASE, uuid))
     return bases
 

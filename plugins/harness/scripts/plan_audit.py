@@ -4,11 +4,15 @@
 
 사용법:
     python3 -B plan_audit.py --project <루트> [--strict] [--json]
+                             [--max-files N] [--max-seconds S]
 
 종료 코드:
-    0 = 오류 0건 (경고는 있을 수 있음)
-    1 = 오류 1건 이상
-    2 = 프로젝트 루트·plan root·index.json 부재
+    0 = 오류 0건 + 전수 감사 완주 (경고는 있을 수 있음)
+    1 = 오류 1건 이상 (상한 도달 여부와 무관, 오류가 우선)
+    2 = 프로젝트 루트·plan root·index.json 부재 또는 잘못된 인자
+    3 = 판정 불가 (오류 0건이지만 감사 상한 도달로 일부 파일을 생략했다. 통과로 읽지 않는다)
+
+감사 상한: --max-files(기본 2000), --max-seconds(기본 60). rc=3 이면 상한을 올려 다시 돌린다.
 
 경로 우선순위:
     <루트>/.claude/docs_gate.json 의 canon.{plan_root,test_root,tools_root}
@@ -39,7 +43,7 @@ import sys
 import time
 
 최대_파일수 = 2000
-최대_초 = 10.0
+최대_초 = 60.0
 최대_줄수 = 300
 최대_바이트 = 1024 * 1024
 필수_키 = ("project", "updated", "documents")
@@ -131,19 +135,21 @@ def 경로_후보(문자열):
 
 
 class 상한감시:
-    def __init__(self, 결과):
+    def __init__(self, 결과, 파일수=None, 초=None):
         self.시작 = time.monotonic()
         self.개수 = 0
         self.도달 = False
         self.결과 = 결과
+        self.파일수 = 최대_파일수 if 파일수 is None else 파일수
+        self.초 = 최대_초 if 초 is None else 초
 
     def 허용(self):
         if self.도달:
             return False
         self.개수 += 1
-        if self.개수 > 최대_파일수 or time.monotonic() - self.시작 > 최대_초:
+        if self.개수 > self.파일수 or time.monotonic() - self.시작 > self.초:
             self.도달 = True
-            self.결과.경고추가("LIMIT", "", f"감사 상한 도달(파일 {최대_파일수}개 또는 {최대_초:.0f}초) — 이후 파일은 생략")
+            self.결과.경고추가("LIMIT", "", f"감사 상한 도달(파일 {self.파일수}개 또는 {self.초:.0f}초) — 이후 파일은 생략")
             return False
         return True
 
@@ -280,7 +286,7 @@ def 자산_감사(루트, 영역, 이름, 감시, 결과):
             결과.경고추가("ASSET_ORPHAN", 표시, f"{영역} 영역 README 색인 미등재")
 
 
-def 감사(루트, strict=False):
+def 감사(루트, strict=False, 최대파일=None, 최대시간=None):
     결과 = 감사결과()
     루트 = os.path.abspath(루트)
     if not os.path.isdir(루트):
@@ -333,7 +339,7 @@ def 감사(루트, strict=False):
                     결과.경고추가("ACTIVE_MISSING", index_표시, f"active_docs 선언 문서 미등재: {키} (필요해지면 생성·등재)")
 
     # 4) plan 하위 파일: 이름·생성물·크기·자격증명·고아·300줄
-    감시 = 상한감시(결과)
+    감시 = 상한감시(결과, 최대파일, 최대시간)
     md_수 = 0
     for 경로 in 파일_순회(plan_root, 루트, 감시, 결과):
         표시 = 상대(경로, 루트)
@@ -370,7 +376,24 @@ def 감사(루트, strict=False):
         결과.정보["tools_audit"] = "생략(tools_root 미지정·tools/README.md 부재)"
     elif os.path.normpath(os.path.join(루트, tools_이름)) != os.path.normpath(os.path.join(루트, test_이름)):
         자산_감사(루트, "tools", tools_이름, 감시, 결과)
-    return 결과, (1 if 결과.오류 else 0)
+    결과.정보["limit_hit"] = 감시.도달
+    if 결과.오류:
+        return 결과, 1
+    return 결과, (3 if 감시.도달 else 0)
+
+
+def _양의_정수(값):
+    n = int(값)
+    if n < 1:
+        raise argparse.ArgumentTypeError("1 이상이어야 한다")
+    return n
+
+
+def _양의_실수(값):
+    x = float(값)
+    if x < 1:
+        raise argparse.ArgumentTypeError("1 이상이어야 한다")
+    return x
 
 
 def main(argv=None):
@@ -378,8 +401,12 @@ def main(argv=None):
     ap.add_argument("--project", required=True, help="프로젝트 루트")
     ap.add_argument("--strict", action="store_true", help="고아 문서를 오류로 판정")
     ap.add_argument("--json", action="store_true", help="JSON 으로 출력")
+    ap.add_argument("--max-files", type=_양의_정수, default=최대_파일수,
+                    help=f"감사 파일 수 상한(기본 {최대_파일수})")
+    ap.add_argument("--max-seconds", type=_양의_실수, default=최대_초,
+                    help=f"감사 시간 상한 초(기본 {최대_초:.0f})")
     a = ap.parse_args(argv)
-    결과, rc = 감사(a.project, a.strict)
+    결과, rc = 감사(a.project, a.strict, a.max_files, a.max_seconds)
     if a.json:
         print(json.dumps({"rc": rc, "errors": 결과.오류, "warnings": 결과.경고, "info": 결과.정보},
                          ensure_ascii=False, indent=1))
@@ -388,6 +415,8 @@ def main(argv=None):
             print(f"ERROR {항목['code']} {항목['path']}: {항목['msg']}")
         for 항목 in 결과.경고:
             print(f"WARN  {항목['code']} {항목['path']}: {항목['msg']}")
+        if rc == 3:
+            print("판정불가(상한 도달 — 생략 파일 있음, --max-seconds/--max-files 로 재실행)")
         print(f"plan_audit: rc={rc} errors={len(결과.오류)} warnings={len(결과.경고)}")
     return rc
 

@@ -89,12 +89,11 @@ if not own:
         if c:
             own=os.path.basename(str(c).rstrip("/")).lower()
             if own: break
-harness=os.environ.get("PEER_HARNESS_PROJECT","ai").strip().lower()
-scope="all" if own==harness else "project"
+scope="project"
 row=re.compile(r"^\s*[-*•]?\s*(.+?)\s+\[[0-9A-Za-z]+\]\s+·\s+(.*)$")
 sm=re.search(r"This session is\s+(.+?)\s+\[[0-9A-Za-z]+\]",text)
 selfname=sm.group(1) if sm else ""
-section=""; targets=[]; so=su=sr=0; rows=0
+section=""; targets=[]; others=[]; so=su=sr=0; rows=0
 for ln in text.splitlines():
     h=ln.strip().lower()
     if h.startswith("teammates"): section="team"; continue
@@ -108,14 +107,12 @@ for ln in text.splitlines():
     if "remote control" in low or "offline" in low: sr+=1; continue
     t=re.search(r"tmux\s+([^:\s]+):@\d+\.%(\d+)",rest)
     if selfname and name==selfname: continue
-    if scope=="all":
-        targets.append(name); continue
     proj=norm(t.group(1)) if t else None
     if proj is None: su+=1
     elif proj==own: targets.append(name)
-    else: so+=1
-targets=sorted(set(targets))
-res={"scope":scope,"project":own,"targets":targets,"skipped_other":so,"skipped_unknown":su,"skipped_remote":sr,
+    else: so+=1; others.append(name)
+targets=sorted(set(targets)); others=sorted(set(others))
+res={"scope":scope,"project":own,"targets":targets,"others":others,"skipped_other":so,"skipped_unknown":su,"skipped_remote":sr,
      "parse":("ok" if rows else "no_rows"),"ts":datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
 tp=os.path.join(sdir,"peer_targets.json")
 with open(tp+".tmp","w",encoding="utf-8") as f: json.dump(res,f,ensure_ascii=False)

@@ -1,24 +1,24 @@
 ---
 name: oroof
-description: "ok 파이프라인으로 구현 후 자체 반복 검증 루프로 자동 완수를 보장하는 독립 스킬. 호출 순서: ointaug → oroof → ok → 내장 검증 루프. '/oroof <요청>' 형태로 호출. ok(oplan→odev→otest→odone→ofinish) 완료 후 oroof 자체 검증 루프가 합격/최대반복까지 FINISH→DEV 재실행을 오케스트레이션. ofinish Step 8 gate가 oroof_active 플래그를 감지하여 IDLE 전환 보류."
+description: "ok 파이프라인으로 구현 후 자체 반복 검증 루프로 자동 완수를 보장하는 독립 스킬. 호출 순서: oia → oroof → ok → 내장 검증 루프. '/oroof <요청>' 형태로 호출. ok(oplan→odev→otest→odone→ofinish) 완료 후 oroof 자체 검증 루프가 합격/최대반복까지 FINISH→DEV 재실행을 오케스트레이션. ofinish Step 8 gate가 oroof_active 플래그를 감지하여 IDLE 전환 보류."
 invocation:
   user_callable: true
   pipeline_callable: false
-  called_by: [사용자, ointaug 이후]
+  called_by: [사용자, oia 이후]
   calls: [ok]
 ---
-# oroof — ointaug → ok → 내장 검증 루프 독립 스킬 (v4.0)
+# oroof — oia → ok → 내장 검증 루프 독립 스킬 (v4.0)
 
 > **목적**: ok 파이프라인으로 구현을 완료한 뒤, oroof 자체 검증 루프로 자동 완수를 보장한다.
 > **v4.0 변경**: ralph-loop 의존 제거. 반복 검증을 oroof 내부에서 직접 수행하여 세션 격리를 확실히 한다.
-> **호출 순서**: ointaug(질의 확장) → oroof(초기화) → ok(구현) → oroof 내장 검증 루프
+> **호출 순서**: oia(질의 확장) → oroof(초기화) → ok(구현) → oroof 내장 검증 루프
 > **연동**: ofinish Step 8 gate가 oroof_active 플래그를 감지하여 IDLE 전환 보류 → 내장 검증 루프 진입.
 
 ## 호출 분기
 
 ```yaml
 사용자_직접_호출 (/oroof 슬래시 명령):
-  판단_기준: system-reminder에 `💬 [IDLE 직접처리]` 또는 `⚡ [슬래시 명령] oi 바이패스 — /oroof` 컨텍스트
+  판단_기준: system-reminder에 `💬 [IDLE 직접처리]` 또는 `⚡ [슬래시 명령] 라우팅 바이패스 — /oroof` 컨텍스트
   동작: 팀에이전트 spawn → 팀에이전트가 Phase 0/1/2 전체 실행
   절차:
     1. entry_tier=OK 기록 (IDLE 유지)
@@ -47,8 +47,8 @@ invocation:
 ```
 사용자: /oroof <요청>
   │
-  ▼ (UserPromptSubmit.sh → ointaug 발동)
-[ointaug] 질의 확장 → Skill('oroof') 호출
+  ▼ (UserPromptSubmit.sh → oia 발동)
+[oia] 질의 확장 → Skill('oroof') 호출
   │
   ▼
 [Phase 0] oroof 초기화
@@ -76,8 +76,8 @@ invocation:
 ```yaml
 실행_시점: Skill('oroof') 로딩 직후, Skill('ok') 호출 전
 
-# ⚠️ ointaug 호환 주의: oroof는 슬래시 명령이지만 ointaug가 발동된다. ointaug 확장 후 Skill('oroof')가 즉시 호출되므로 Phase 0 실행 후 바로 Skill('ok')를 호출 가능하다.
-# bash_exec 사용 금지 (ointaug 규칙 충돌 우회 — UUID는 system-reminder에서 직접 읽음). 단, 내부_호출=true 컨텍스트(팀에이전트)에서는 bash_exec 사용 가능.
+# ⚠️ oia 호환 주의: oroof는 슬래시 명령이지만 oia가 발동된다. oia 확장 후 Skill('oroof')가 즉시 호출되므로 Phase 0 실행 후 바로 Skill('ok')를 호출 가능하다.
+# bash_exec 사용 금지 (oia 규칙 충돌 우회 — UUID는 system-reminder에서 직접 읽음). 단, 내부_호출=true 컨텍스트(팀에이전트)에서는 bash_exec 사용 가능.
 
 절차:
   0. IDLE 상태 확인 (선행 필수):
@@ -115,7 +115,7 @@ invocation:
        overwrite=true
      )
      # session_uuid 필드: cross-session 오염 방지용 무결성 체크. Phase 2에서 system-reminder UUID와 대조.
-     # ROOF-COMPAT(deprecation window 1주기: 구 RALPH/oralph_active 보유 세션이 0 이 된 뒤 별도 사이클에서 제거) — 구 이름 RALPH/oralph_active 도 읽기·정리 시 허용, 생성은 ROOF/oroof_active 만.
+     # 생성·읽기·정리 모두 ROOF/oroof_active 만 쓴다(구 이름 호환은 2026-11-13 제거).
      # [deprecation] oroof_active 파일은 1주기 폴백 유지. 정식 플래그는 status=ROOF (상태 추가·조회·제거 함수는 아래 bash -c 래핑으로 호출).
 
      # status 축에 ROOF 등록 (정식 방식 — deprecation window 동안 oroof_active 파일과 병행)

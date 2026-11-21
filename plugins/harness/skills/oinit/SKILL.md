@@ -440,7 +440,7 @@ Fallback_동작:
 
 ★7-C. agent_keep/ 정리★
   시점: Step 5~6 의 pane 정리와 7-A/7-B 의 팀원 정리가 끝난 뒤에 실행한다.
-  조건: oroof_active(또는 oroof_active.json)가 존재하면 보존한다. ROOF-COMPAT: 구 이름 oralph_active(또는 oralph_active.json)도 동일하게 보존한다(deprecation window 1주기). team_name 보존 규칙과 같다. 독립 /oinit 도 같은 보존 규칙을 따른다.
+  조건: oroof_active(또는 oroof_active.json)가 존재하면 보존한다. team_name 보존 규칙과 같다. 독립 /oinit 도 같은 보존 규칙을 따른다.
   명령: 존재 확인 후 부재 시 `mcp__oio__dir_delete(path="$HOME/.claude/session-env/${UUID}/agent_keep", recursive=true)` 를 호출한다. 디렉터리 부재 오류는 무시한다.
   이유: 이전 사이클 keep 사유가 남아 같은 이름의 새 팀원에게 오경고가 붙었다. teammate_idle_guard 는 keep 을 이름과 mtime 120분으로만 보고 joinedAt 은 보지 않는다.
 ```

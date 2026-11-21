@@ -36,6 +36,11 @@ NAME="${AID%@*}"; TEAM="${AID##*@}"
 [ -n "$NAME" ] && [ -n "$TEAM" ] || exit 0
 # 팀명 경로 이탈 방지
 case "$TEAM" in */*|*..*) exit 0;; esac
+# [2026-11-13 T1] TMUX 가 빠진 메인(데몬 bg-pty-host 세션)이면 swarm 서버를 사용자 tmux 창으로 붙인다(lib/swarm_view.sh).
+#   조건 불충족·실패는 무동작·무출력이며, 아래 pane 라벨 처리는 그대로 이어진다.
+if . "$_D/lib/swarm_view.sh" 2>/dev/null; then
+  swarm_view_attach "$UUID" >/dev/null 2>&1
+fi
 DESC=$(echo "$INPUT" | jq -r '.tool_input.description // empty' 2>/dev/null | tr '\n\r' '  ')
 DESC="${DESC#"${DESC%%[![:space:]]*}"}"; DESC="${DESC%"${DESC##*[![:space:]]}"}"
 REQ=$(echo "$INPUT" | jq -r '.tool_input.name // empty' 2>/dev/null)

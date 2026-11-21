@@ -1,4 +1,4 @@
-# 주간 사용 한도 잔여 30%·20%·10% 단계에서 ntfy 를 먼저 보내고 도구를 멈춘 뒤 사용자의 계속/중단 답을 트랜스크립트로 검증하는 PreToolUse 게이트 코어
+# 주간 사용 한도 잔여 20%·10% 단계에서 ntfy 를 먼저 보내고 도구를 멈춘 뒤 사용자의 계속/중단 답을 트랜스크립트로 검증하는 PreToolUse 게이트 코어
 """weekly_limit_gate — PreToolUse_weekly_limit_gate.sh 가 부른다.
 
 입력: stdin hook JSON(session_id, transcript_path, tool_name, tool_input, cwd).
@@ -12,7 +12,10 @@
                 target = WEEKLY_<단계>_<continue|stop|void>@<주키>@<답 epoch>
                 void = 기록하지 않는 이른 중단 답이 앞선 계속 기록만 무효로 만든 흔적
   게이트 파일 = weekly_gate/ (notified_* 표식, ntfy_payload.json, ntfy_last.out(토픽·URL 가림), ntfy_last.rc, keys.log, switch_pass.log,
-                unverified_* 표식, transcript_unverified.log)
+                unverified_* 표식, transcript_unverified.log, off_pass.log, off_logged_* 표식)
+  세션 off 표식 = weekly_gate_off (세션 폴더 바로 아래 일반 파일. 있으면 정지·ntfy·질문 없이 통과하고 (주 키·단계)당 off_pass.log 1줄.
+                기록 주체는 UserPromptSubmit hook 이 사용자 입력 `/oweeksession off` 에만 쓰고, 새 세션 시작(compact 제외)에 SessionStart 가 지운다.
+                write_guard F-ASKQ-PROT 가 에이전트의 쓰기·삭제를 막는다. 팀원은 리드 표식을 따른다. ADR-068)
 트랜스크립트가 무효이거나 읽을 수 없으면 승인을 확인할 수단이 없으므로 로그·ntfy 를 남기고 통과한다.
 읽히는데 답이 없으면 정상 차단이다.
 
@@ -23,7 +26,7 @@
         계정이 바뀌면 이전 계정의 계속 답은 인정하지 않고 다시 묻는다(중단은 대상 아님). 계정은 계정 id(이메일 해시 16자)로만 기록한다(weekly_gate/continue_accounts.log).
 
 시험·실측용 환경변수:
-  WLG_THRESHOLDS=25,22  임계값 덮어쓰기(기본 30,20,10 — 2개 이상 N개 목록, 남은 비율 기준)
+  WLG_THRESHOLDS=25,22  임계값 덮어쓰기(기본 20,10 — 2개 이상 N개 목록, 남은 비율 기준)
   WLG_TEST_TAG=1        ntfy 제목 앞에 [시험]
   WLG_NTFY_DRYRUN=1     ntfy_send.sh 를 --dry-run 으로 실행
   WLG_TEST_FAIL=1       코어 안에서 예외 발생(fail-open 시험)
@@ -45,7 +48,7 @@ import askq_approval as askq  # noqa: E402
 HEADER = "승인:WEEKLY_LIMIT"
 LABEL_CONTINUE = "계속 진행"
 LABEL_STOP = "중단"
-DEFAULT_THRESHOLDS = (30.0, 20.0, 10.0)
+DEFAULT_THRESHOLDS = (20.0, 10.0)
 TTL_SEC = 1800
 UNVERIFIED_TTL_SEC = 3600
 COOLDOWN_SEC = 86400
@@ -54,6 +57,10 @@ ACCOUNTS_LOG = "continue_accounts.log"
 MAX_RESET_AHEAD = 8 * 86400
 NTFY_WAIT_SEC = 2.5
 SWITCH_NAME = "DISABLE_WEEKLY_LIMIT_GATE"
+OFF_FLAG = "weekly_gate_off"  # 세션 단위 off 표식(session-env/<리드>/ 바로 아래). 팀원은 리드 표식을 따른다
+LEVELS_FLAG = "weekly_gate_levels"  # 세션 단위 임계값 표식(session-env/<리드>/ 바로 아래, 3번째 필드=내림차순 쉼표목록). 팀원은 리드 표식을 따른다
+LEVELS_MAX_BYTES = 64
+LEVELS_RE = re.compile(r"[1-9][0-9]?(?:,[1-9][0-9]?){0,4}")
 UUID_RE = re.compile(r"^[0-9a-f-]{36}$")
 TARGET_RE = re.compile(r"^WEEKLY_(\d+(?:\.\d+)?)_(continue|stop|void)@(\d+)@(\d+)$")
 THRESHOLD_RE = re.compile(r"^\s*\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?)+\s*$")
@@ -76,7 +83,7 @@ ALLOW_TOOLS = {
     "mcp__oio__file_read", "mcp__oio__find", "mcp__oio__list_dir", "mcp__oio__file_info",
     "mcp__oio__get_cwd", "mcp__oio__lock_status", "mcp__oio__search",
 }
-ALLOW_SKILLS = {"ointaug", "oi", "oteam"}
+ALLOW_SKILLS = {"oteam", "oia"}  # 입구 스킬은 oia 단독(2026-11-13 구 이름 ointaug·oi 수용 제거, TODO-057). harness: 만 벗기고 다른 접두사는 불허
 HARNESS_PREFIX = "harness:"  # 하네스 플러그인 설치본의 skill 접두사 — 이것만 벗긴다(다른 플러그인 접두사는 불허)
 
 
@@ -88,6 +95,24 @@ def _thresholds():
         if len(set(vals)) == len(vals):
             return tuple(sorted(vals, reverse=True))
     return DEFAULT_THRESHOLDS
+
+
+def _session_thresholds(sdir):
+    """세션 임계값 표식에서 단계 튜플(내림차순)을 읽는다. 부재·심링크·형식 오류·읽기 실패는 None(기본값 폴백)."""
+    path = os.path.join(sdir, LEVELS_FLAG)
+    try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return None
+        with open(path, "rb") as f:
+            raw = f.read(LEVELS_MAX_BYTES + 1)
+        if len(raw) > LEVELS_MAX_BYTES:
+            return None
+        fields = raw.decode("utf-8").rstrip("\r\n").split("\t")
+        if len(fields) != 3 or not LEVELS_RE.fullmatch(fields[2]):
+            return None
+        return tuple(sorted({float(x) for x in fields[2].split(",")}, reverse=True))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
 
 
 def _fmt(v):
@@ -357,7 +382,10 @@ def tool_allowed(tool, tool_input):
     if tool == "Skill":
         name = ti.get("skill") or ti.get("skill_name") or ""
         if isinstance(name, str) and name.startswith(HARNESS_PREFIX):
-            name = name[len(HARNESS_PREFIX):]  # harness:oi → oi. other-plugin:oi 는 그대로 남아 불허된다
+            name = name[len(HARNESS_PREFIX):]  # harness:oqa → oqa. other-plugin:oqa 는 그대로 남아 불허된다
+        args = ti.get("args")
+        if name == "oqa" and isinstance(args, str) and args.split()[:1] == ["--route"]:
+            return True  # oqa 라우터 호출(args 첫 토큰 --route)만 허용 — args 없는 oqa 는 불허
         return isinstance(name, str) and name in ALLOW_SKILLS
     if tool in ("Bash", "mcp__oio__bash_exec"):
         cmds = [ti[k] for k in ("command", "cmd") if ti.get(k)]
@@ -471,6 +499,22 @@ def pass_by_switch(gate, lead, sdir, cwd, tool, week, stage, remaining, resets):
         pass
 
 
+def pass_by_session_off(gate, sdir, tool, week, stage):
+    """세션 off 표식(일반 파일)이 있으면 True. (주 키·단계)당 처음 1번만 off_pass.log 에 1줄 남기고 deny·ntfy·질문은 하지 않는다.
+    표식이 없으면 False 를 돌려 기존 판정 경로를 그대로 탄다. 로그 실패는 무시하고 통과한다."""
+    if not os.path.isfile(os.path.join(sdir, OFF_FLAG)):
+        return False
+    try:
+        if _claim(os.path.join(gate, "off_logged_%d_%s" % (week, _fmt(stage)))):
+            stamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+            name = re.sub(r"[\x00-\x1f\x7f]", "", tool)[:80]
+            with open(os.path.join(gate, "off_pass.log"), "a", encoding="utf-8") as f:
+                f.write("%s\t%d\t%s\t%s\n" % (stamp, week, _fmt(stage), name))
+    except Exception:
+        pass
+    return True
+
+
 def _unverified_marker(gate, week, stage):
     return os.path.join(gate, "unverified_%d_%s" % (week, _fmt(stage)))
 
@@ -569,18 +613,20 @@ def main():
         return
     used, resets = usage
     remaining = 100.0 - used
-    thresholds = _thresholds()
+    sdir = os.path.join(cfg, "session-env", lead)
+    thresholds = _session_thresholds(sdir) or _thresholds()  # 사용자 지정 세션 단계 우선, 잘못되면 기본값
     stage = reached_stage(remaining, thresholds)
     if stage is None:
         return
     week = int(resets)
 
-    sdir = os.path.join(cfg, "session-env", lead)
     gate = os.path.join(sdir, "weekly_gate")
     os.makedirs(gate, exist_ok=True)
     log_keys_once(gate, inp)
     cwd = inp.get("cwd")
 
+    if pass_by_session_off(gate, sdir, tool, week, stage):
+        return  # 사용자가 이 세션에서 /oweeksession off 로 끈 상태 — 정지·ntfy·질문 없이 통과(팀원은 리드 표식)
     hooks_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if os.path.exists(os.path.join(hooks_dir, SWITCH_NAME)):
         pass_by_switch(gate, lead, sdir, cwd, tool, week, stage, remaining, resets)
@@ -592,7 +638,8 @@ def main():
     unverified = None
     # 메인은 계속 기록이 있어도 먼저 읽는다. 그 뒤에 받은 중단 답을 놓치면 안 된다.
     if role == "main":
-        rows, unverified = scan_answers(lead, sid, inp.get("transcript_path"), thresholds, cpath, now)
+        rows, unverified = scan_answers(lead, sid, inp.get("transcript_path"),
+                                         sorted(set(thresholds) | set(DEFAULT_THRESHOLDS), reverse=True), cpath, now)
         if rows:
             log_continue_accounts(gate, rows, acct)
             record_answers(rows, cpath, week, last_prompt)

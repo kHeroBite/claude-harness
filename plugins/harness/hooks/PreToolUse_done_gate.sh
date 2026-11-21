@@ -55,11 +55,69 @@ fi
 
 # ── 1. 도구 입력 판별: key=state AND value=DONE 전이만 대상 ───────────
 _KEY=$(echo "$INPUT" | jq -r '.tool_input.key // empty' 2>/dev/null) || exit 0
+# ── 1-0. [deploy-test-gate 2026-11-18] 면제 표식 session_state 쓰기 차단 ──
+#   deploy_test_waiver(배포 시험·QA SKIPPED 면제 표식)는 사용자가 프롬프트에 /odtgwaiver 를 직접 입력할 때만
+#   UserPromptSubmit hook 이 기록한다. 파일 도구·셸 쓰기는 write_guard F-ASKQ-PROT 가, session_state key 쓰기는 여기서 막는다.
+#   oio session_state 는 key 를 세션 폴더에 os.path.join 하므로 './x'·'a/../x'·절대경로도 같은 파일이 된다 → 끝 이름으로 본다.
+#   분류·설정 파일 유무·팀원 여부와 무관하게 막는다(1단계 key 필터보다 앞).
+_DTG_KB="$_KEY"
+while [[ "$_DTG_KB" == */ ]]; do _DTG_KB="${_DTG_KB%/}"; done
+_DTG_KB="${_DTG_KB##*/}"
+if [[ "$_DTG_KB" == "deploy_test_waiver" ]]; then
+  jq -cn --arg r "⛔ [done_gate] session_state key=${_KEY} 쓰기 차단 — deploy_test_waiver(배포 시험·QA SKIPPED 면제 표식)는 에이전트(메인·팀원)가 만들 수 없습니다.
+① 대상: 세션 폴더의 deploy_test_waiver
+② 이 표식은 사용자가 프롬프트에 /odtgwaiver <사유 10자 이상> 을 직접 입력할 때만 UserPromptSubmit hook 이 기록합니다.
+③ 개발·QA 배포와 probe 시험을 끝내 게이트를 통과시키거나, 면제가 필요하다는 사실을 최종 보고에 남기십시오." \
+    '{decision:"block", reason:$r}' 2>/dev/null \
+    || echo '{"decision":"block","reason":"⛔ [done_gate] deploy_test_waiver 는 사용자 /odtgwaiver 입력으로만 기록됩니다(session_state 쓰기 차단)."}'
+  exit 2
+fi
+# ── 1-0b. [deploy-test-gate 2026-11-18 보강] 판정 캐시(logs/gas_cache) session_state 쓰기 차단 ──
+#   logs/gas_cache 의 판정 기록(배포 시험 dtg-*·goal 자동 판정 .res·.run)은 done_gate·코어가 "이미 통과한 판정" 으로 재사용한다.
+#   F-GAS-CACHE(PreToolUse_gas_cache_guard.sh)는 파일 도구·셸만 보며 session_state 매처 밖이다.
+#   실측: session_state(key="logs/gas_cache/dtg-<k>.res", value='{"rc":0,"epoch":<now>}') 가 성공했고 코어가 pass 로 받았다.
+#   ① key 문자열의 경로 구성요소에 gas_cache 가 있으면 차단 ② tool_input.uuid 가 있으면 oio 와 같은 방식(base/uuid/key, 절대 key 는 그대로)으로
+#   경로를 만들고 realpath -m 으로 풀어(심볼릭 링크·'..' 해소) gas_cache 아래이거나 끝 이름이 면제 표식이면 차단한다. base 는 CLAUDE_CONFIG_DIR·HOME 둘 다 본다.
+_DTG_GCW=""
+case "/${_KEY}/" in */gas_cache/*) _DTG_GCW="key 경로에 gas_cache" ;; esac
+if [[ -z "$_DTG_GCW" && -n "$_KEY" ]]; then
+  _dtg_u=$(echo "$INPUT" | jq -r '.tool_input.uuid // empty' 2>/dev/null) || _dtg_u=""
+  if [[ -n "$_dtg_u" ]]; then
+    for _dtg_b in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME/.claude"; do
+      if [[ "$_KEY" == /* ]]; then _dtg_rp="$_KEY"; else _dtg_rp="${_dtg_b}/session-env/${_dtg_u}/${_KEY}"; fi
+      _dtg_rp=$(realpath -m -- "$_dtg_rp" 2>/dev/null) || _dtg_rp=""
+      [[ -n "$_dtg_rp" ]] || continue
+      case "${_dtg_rp}/" in
+        */gas_cache/*) _DTG_GCW="실제 경로 ${_dtg_rp} 가 gas_cache 아래"; break ;;
+      esac
+      if [[ "${_dtg_rp##*/}" == "deploy_test_waiver" ]]; then
+        jq -cn --arg r "⛔ [done_gate] session_state key=${_KEY} 쓰기 차단 — 실제 경로(${_dtg_rp})가 deploy_test_waiver(배포 시험·QA SKIPPED 면제 표식)입니다. 이 표식은 사용자가 프롬프트에 /odtgwaiver <사유> 를 직접 입력할 때만 UserPromptSubmit hook 이 기록합니다." \
+          '{decision:"block", reason:$r}' 2>/dev/null \
+          || echo '{"decision":"block","reason":"⛔ [done_gate] deploy_test_waiver 는 사용자 /odtgwaiver 입력으로만 기록됩니다(session_state 쓰기 차단)."}'
+        exit 2
+      fi
+    done
+  fi
+fi
+if [[ -n "$_DTG_GCW" ]]; then
+  jq -cn --arg r "⛔ [done_gate] session_state key=${_KEY} 쓰기 차단 — logs/gas_cache 의 판정 기록(.res·.run·.log)은 에이전트가 쓸 수 없습니다(${_DTG_GCW}).
+① 대상: 세션 logs/gas_cache (배포 시험 게이트 dtg-* 와 goal 자동 판정 기록)
+② 이 기록은 hook·판정 CLI(deploy_test_gate.py·goal_autoscript_run.sh)가 실제로 판정한 결과로만 생깁니다. 파일 도구·셸은 F-GAS-CACHE 가, session_state 는 여기서 막습니다.
+③ 같은 전이(또는 같은 판정 CLI)를 다시 실행해 판정이 기록되게 하십시오. 표현을 바꾸거나 다른 도구로 우회하지 마십시오(L-597)." \
+    '{decision:"block", reason:$r}' 2>/dev/null \
+    || echo '{"decision":"block","reason":"⛔ [done_gate] logs/gas_cache 판정 기록은 session_state 로 쓸 수 없습니다."}'
+  exit 2
+fi
 [[ "$_KEY" == "state" ]] || exit 0
 
 _VALUE=$(echo "$INPUT" | jq -r '.tool_input.value // empty' 2>/dev/null) || exit 0
+# [deploy-test-gate 2026-11-18] FINISH(TEST·DEV·PLAN→FINISH 직행 포함)도 받는다. FINISH 는 4-7 만 검사하고 끝난다.
+#   EARLY_TERM 은 성공 주장이 아니므로 막지 않고 4-7 에서 로그만 남긴다. 그 밖의 값은 종전대로 통과.
+_DG_VAL=""
 case "$_VALUE" in
-  DONE|DONE\ *) ;;
+  DONE|DONE\ *) _DG_VAL="DONE" ;;
+  FINISH|FINISH\ *) _DG_VAL="FINISH" ;;
+  EARLY_TERM|EARLY_TERM\ *) _DG_VAL="EARLY_TERM" ;;
   *) exit 0 ;;
 esac
 
@@ -121,6 +179,101 @@ mkdir -p "$LOG_DIR" 2>/dev/null
 _log() {
   echo "$(date '+%Y-%m-%dT%H:%M:%S%z') $*" >> "$LOG_FILE" 2>/dev/null || true
 }
+
+# ── 4-7. [deploy-test-gate 2026-11-18] 배포 시험 게이트 — DONE·FINISH(직행 포함) 전이 ─────────
+#   4-5 앞에 둔다. FINISH 는 이 블록만 검사하고 여기서 끝나야 하므로(4-5·4-6·5단계 이후는 종전대로 DONE 전용) 앞에 둔다.
+#   판정은 코어 lib/deploy_test_gate.py plan 이 한다. 프로젝트가 .claude/deploy_test_gate.json 을 두지 않았으면 코어가 무로그 pass 를 낸다.
+#   코어 rc 는 항상 0, stdout JSON 1줄 {decision: pass|block|pending, reason, next, probes:[{id,status}], log}.
+#   코어 파일·python3 부재 → 무설정과 같이 통과(로그 1줄). 시간 초과·실행 실패·빈 출력·JSON 아님·알 수 없는 decision → 차단
+#   (판정불가는 통과가 아니다). 5단계 tier 필터보다 앞이라 O1~O3·marker 모드(Hd3)도 대상이다. 팀원 호출은 3단계에서 이미 빠진다.
+#   프로젝트 디렉터리는 qa_tier_decl_path 와 같은 규칙(입력 .cwd → $CLAUDE_PROJECT_DIR → $PWD 중 처음 실존하는 디렉터리)이다.
+if [[ "$_DG_VAL" == "EARLY_TERM" ]]; then
+  _log "DTG-EARLY_TERM 무차단 — 성공 주장이 아닌 전이(배포 시험 게이트 미적용) value=${_VALUE}"
+  exit 0
+fi
+_DTG_CORE="${_HOOK_DIR}/lib/deploy_test_gate.py"
+if [[ -f "$_DTG_CORE" ]] && command -v python3 >/dev/null 2>&1; then
+  _DTG_PROJ=""
+  _dtg_cwd=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null) || _dtg_cwd=""
+  for _dtg_d in "$_dtg_cwd" "${CLAUDE_PROJECT_DIR:-}" "${PWD:-}"; do
+    [[ -n "$_dtg_d" && -d "$_dtg_d" ]] && { _DTG_PROJ="$_dtg_d"; break; }
+  done
+  [[ -n "$_DTG_PROJ" ]] || _DTG_PROJ="."
+  _DTG_TIER=$(tr -d '[:space:]' < "${SESSION_DIR}/classification" 2>/dev/null | tr '[:lower:]' '[:upper:]') || _DTG_TIER=""
+  _DTG_TO="${DTG_PLAN_TIMEOUT:-25}"
+  [[ "$_DTG_TO" =~ ^[0-9]+$ && "$_DTG_TO" -ge 1 ]] || _DTG_TO=25
+  _DTG_RC=0
+  _DTG_OUT=$(timeout "$_DTG_TO" python3 -B "$_DTG_CORE" plan --project "$_DTG_PROJ" --session-dir "$SESSION_DIR" \
+    --tier "$_DTG_TIER" --value "$_DG_VAL" </dev/null 2>/dev/null) || _DTG_RC=$?
+  _DTG_DEC=""; _DTG_RSN=""; _DTG_NEXT=""; _DTG_PRB=""; _DTG_LOGF=""
+  if [[ "$_DTG_RC" -eq 0 && -n "$_DTG_OUT" ]]; then
+    _dtg_fields=$(printf '%s\n' "$_DTG_OUT" | grep -v '^[[:space:]]*$' | tail -n 1 | jq -r '
+      if type != "object" then empty else
+        [ (.decision // "" | tostring), (.reason // "" | tostring), (.next // "" | tostring),
+          ((.probes // []) | if type == "array" then map(if type == "object" then "\(.id // "?")=\(.status // "?")" else tostring end) | join(", ") else "" end),
+          (.log // "" | tostring) ]
+        | map(gsub("[\t\r\n]"; " ") | if . == "" then "-" else . end) | join("\t") end' 2>/dev/null) || _dtg_fields=""
+    if [[ -n "$_dtg_fields" ]]; then
+      IFS=$'\t' read -r _DTG_DEC _DTG_RSN _DTG_NEXT _DTG_PRB _DTG_LOGF <<< "$_dtg_fields"
+      [[ "$_DTG_DEC" == "-" ]] && _DTG_DEC=""
+      [[ "$_DTG_RSN" == "-" ]] && _DTG_RSN=""
+      [[ "$_DTG_NEXT" == "-" ]] && _DTG_NEXT=""
+      [[ "$_DTG_PRB" == "-" ]] && _DTG_PRB=""
+      [[ "$_DTG_LOGF" == "-" ]] && _DTG_LOGF=""
+    fi
+  fi
+  _dtg_block() {  # $1=무엇이 틀렸나(요약) $2=사유 $3=다음 행동 $4=로그 태그
+    _log "${4:-DTG-BLOCK} value=${_DG_VAL} dec=${_DTG_DEC:-none} rc=${_DTG_RC} tier=${_DTG_TIER:-미상} $(printf '%s' "$2" | head -c 200)"
+    jq -cn --arg r "⛔ [done_gate] ${_DG_VAL} 진입 차단 — 배포 시험 게이트(4-7) ${1}
+① 설정: ${_DTG_PROJ}/.claude/deploy_test_gate.json (git HEAD 판으로 판정, 판정 로그 ${SESSION_DIR}/logs/deploy_test_gate.log)
+② ${2}
+③ ${3}${_DTG_PRB:+
+   probe: ${_DTG_PRB}}
+   면제는 사용자가 프롬프트에 /odtgwaiver <사유 10자 이상> 을 직접 입력할 때만 생깁니다(에이전트는 만들 수 없습니다).
+   비상 시(사용자·메인만) hooks/DISABLE_DONE_GATE 파일 생성으로 우회할 수 있습니다." \
+      '{decision:"block", reason:$r}' 2>/dev/null \
+      || echo '{"decision":"block","reason":"⛔ [done_gate] 배포 시험 게이트(4-7) 차단 — 개발·QA 배포 시험 미충족 또는 판정불가"}'
+    source "${_HOOK_DIR}/lib/write_error.sh" 2>/dev/null || true
+    declare -F log_hook_error >/dev/null 2>&1 && \
+      log_hook_error "HOOK_BLOCK_DONE_GATE_DTG" "mcp__oio__session_state" "${_DG_VAL} 진입 차단 — 배포 시험 게이트: $(printf '%s' "$2" | head -c 200)" "$UUID"
+    exit 2
+  }
+  if [[ "$_DTG_RC" -eq 124 || "$_DTG_RC" -eq 137 ]]; then
+    _dtg_block "판정 시간 초과(${_DTG_TO}초) — 통과 아님" \
+      "코어 판정이 ${_DTG_TO}초 안에 끝나지 않았습니다(rc=${_DTG_RC}). 판정불가는 통과가 아닙니다." \
+      "잠시 뒤 같은 전이를 다시 시도하십시오." "DTG-TIMEOUT"
+  elif [[ "$_DTG_RC" -ne 0 ]]; then
+    _dtg_block "코어 실행 실패 — 통과 아님" \
+      "코어(${_DTG_CORE})가 rc=${_DTG_RC} 로 끝났습니다. 코어는 항상 rc 0 이어야 합니다(설치 손상 또는 코어 결함)." \
+      "코어 파일을 복원한 뒤 같은 전이를 다시 시도하십시오." "DTG-ERROR"
+  fi
+  case "$_DTG_DEC" in
+    pass)
+      [[ -n "$_DTG_LOGF" ]] && _log "DTG-PASS value=${_DG_VAL} tier=${_DTG_TIER:-미상} $(printf '%s' "$_DTG_LOGF" | head -c 200)"
+      ;;
+    pending)
+      _dtg_block "probe 진행 중 — 통과 아님, 잠시 뒤 같은 전이를 다시 시도" \
+        "${_DTG_RSN:-hook 이 프로젝트 probe 를 백그라운드로 실행하고 있습니다.}" \
+        "${_DTG_NEXT:-잠시 뒤 같은 전이를 다시 시도하십시오.}" "DTG-PENDING"
+      ;;
+    block)
+      _dtg_block "미충족" \
+        "${_DTG_RSN:-코어가 차단을 판정했습니다(사유 미기재).}" \
+        "${_DTG_NEXT:-개발·QA 서버에 배포하고 probe 가 통과한 뒤 같은 전이를 다시 시도하십시오.}" "DTG-BLOCK"
+      ;;
+    *)
+      _dtg_block "코어 출력 해석 불가 — 통과 아님" \
+        "코어 출력이 비었거나 JSON 이 아니거나 decision 이 pass|block|pending 이 아닙니다(decision='${_DTG_DEC}', 출력 앞부분 '$(printf '%s' "$_DTG_OUT" | tr '\n' ' ' | head -c 120)')." \
+        "코어(${_DTG_CORE})를 점검한 뒤 같은 전이를 다시 시도하십시오." "DTG-UNDET"
+      ;;
+  esac
+else
+  _log "DTG-WARN 코어(lib/deploy_test_gate.py) 또는 python3 부재 — 무설정과 같이 통과 value=${_DG_VAL}"
+fi
+if [[ "$_DG_VAL" == "FINISH" ]]; then
+  _log "DTG-FINISH-PASS value=${_VALUE} — 배포 시험 게이트 통과, FINISH 는 4-7 외 블록을 검사하지 않음"
+  exit 0
+fi
 
 # ── 4-5. [c175] QA 단계 검사 — 프로젝트가 .claude/qa_tier.json 을 선언했을 때만 ─────────
 #   5단계(auto/ROOF/O4·O5 아니면 통과)보다 앞에 둔다 — O3 일반 사이클도 대상이기 때문이다.
@@ -238,6 +391,35 @@ fi
 #   - UI 마커: lib/ui_marker_check.sh 의 ui_markers_required 가 참이면 ui_markers_valid(v2) 통과 필요
 #   - lib 부재 시 UI 검사만 건너뛰고 로그를 남긴다(otest_done 검사는 유지).
 #   이 함수는 write_guard.sh 의 bash 직접 state=DONE 쓰기 분기가 DONE_GATE_MODE=marker 로 재사용한다(단일 출처).
+# ── [F13 2026-11-12] design_contract test_axes.ui 선언 — UI 증거 마커가 무효일 때만 읽는다 ──
+#   조건(모두): 계약이 design/ 또는 cycles/<conv_id>/design/ 에 있음 ∧ schema=design-contract/1
+#   ∧ test_axes.ui.required=false ∧ reason 이 공백이 아님 ∧ 계약 conv_id = 세션 conv_id(세션 conv_id 부재면 불인정)
+#   ∧ evidence/ui_touched.json 이 touched=true·user_override=true 를 기록하지 않음.
+#   conv_id 로 묶으므로 같은 사이클의 batch 가 여럿이어도 선언 1회로 통과한다(batch 마다 ui_test_not_required 재작성 불필요).
+#   otest_done 검사·UI 요구 판정 오류(rc 2) 차단·auto/ROOF goal 판정은 바꾸지 않는다.
+_DG_UI_DECL_NOTE=""
+_dg_ui_decl_ok() {
+  _DG_UI_DECL_NOTE=""
+  local _conv _dc="" _c _tj
+  _conv=$(head -n1 "${SESSION_DIR}/conv_id" 2>/dev/null | tr -d '[:space:]')
+  for _c in "${SESSION_DIR}/design/design_contract.json" ${_conv:+"${SESSION_DIR}/cycles/${_conv}/design/design_contract.json"}; do
+    [[ -f "$_c" ]] && { _dc="$_c"; break; }
+  done
+  [[ -n "$_dc" ]] || return 1
+  [[ -n "$_conv" ]] || { _DG_UI_DECL_NOTE="세션 conv_id 없음 — 선언 불인정 (${_dc})"; return 1; }
+  _tj="${SESSION_DIR}/evidence/ui_touched.json"
+  if [[ -f "$_tj" ]] && jq -e '(.touched == true) or (.user_override == true)' "$_tj" >/dev/null 2>&1; then
+    _DG_UI_DECL_NOTE="ui_touched.json 이 UI 변경(touched·user_override=true)을 기록 — 선언 불인정"
+    return 1
+  fi
+  if jq -e --arg cv "$_conv" '.schema == "design-contract/1" and .conv_id == $cv and (.test_axes.ui.required == false) and (((.test_axes.ui.reason // "") | tostring | gsub("\\s"; "")) | length > 0)' "$_dc" >/dev/null 2>&1; then
+    _DG_UI_DECL_NOTE="test_axes.ui.required=false conv=${_conv} (${_dc})"
+    return 0
+  fi
+  _DG_UI_DECL_NOTE="선언 조건 불충족(schema·conv_id·required=false·reason) (${_dc})"
+  return 1
+}
+
 _MC_REASON=""
 _marker_check() {
   _MC_REASON=""
@@ -302,9 +484,15 @@ _marker_check() {
       return 1
     elif [[ "$_req" -eq 0 ]]; then
       if ! ui_markers_valid "$SESSION_DIR"; then
-        _MC_REASON=$(ui_marker_block_reason "$SESSION_DIR" "DONE 전이 차단 — UI 테스트 완료 마커(v2) 무효" 2>/dev/null)
-        [[ -z "$_MC_REASON" ]] && _MC_REASON="① ${UMC_FAIL_FILE:-UI 마커} — ${UMC_FAIL_REASON:-무효}"
-        return 1
+        if _dg_ui_decl_ok; then
+          _log "UI-DECL ${_DG_UI_DECL_NOTE}"
+        else
+          _MC_REASON=$(ui_marker_block_reason "$SESSION_DIR" "DONE 전이 차단 — UI 테스트 완료 마커(v2) 무효" 2>/dev/null)
+          [[ -z "$_MC_REASON" ]] && _MC_REASON="① ${UMC_FAIL_FILE:-UI 마커} — ${UMC_FAIL_REASON:-무효}"
+          [[ -n "$_DG_UI_DECL_NOTE" ]] && _MC_REASON="${_MC_REASON}
+   design_contract ui 선언: ${_DG_UI_DECL_NOTE}"
+          return 1
+        fi
       fi
     else
       _log "UI-SKIP ${UMC_REQ_REASON:-불필요}"

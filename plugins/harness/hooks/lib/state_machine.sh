@@ -256,7 +256,7 @@ state_current() {
 # === status 축 헬퍼 (3-axis pipeline flags — set 표현) ===
 # 형식: 단일 라인 파이프 OR + 알파벳 정렬. 빈 = NONE.
 # sentinel(UNKNOWN, __LOCK_FAIL__) 등재 거부.
-_STATUS_VALID_TOKENS="ABORT PAUSE RALPH ROOF"  # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정)
+_STATUS_VALID_TOKENS="ABORT PAUSE ROOF"
 _status_is_valid() {
   case " $_STATUS_VALID_TOKENS NONE " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }
@@ -305,7 +305,6 @@ status_remove() {
   [ "$CUR" = "__LOCK_FAIL__" ] && return 2
   local NEW
   case "$TOKEN" in
-    ROOF|RALPH) NEW=$(printf '%s\n' "$CUR" | tr '|' '\n' | grep -vxE '(ROOF|RALPH)' | sed '/^$/d' | sort -u | paste -sd'|') ;;  # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정)
     *) NEW=$(printf '%s\n' "$CUR" | tr '|' '\n' | grep -vxF "$TOKEN" | sed '/^$/d' | sort -u | paste -sd'|') ;;
   esac
   status_write "$F" "$NEW"
@@ -318,15 +317,12 @@ status_has() {
   local CUR; CUR=$(status_read "$F" 2>/dev/null)
   [ "$CUR" = "__LOCK_FAIL__" ] && return 2
   if [ "$TOKEN" = "NONE" ]; then [ -z "$CUR" ] && return 0 || return 1; fi
-  case "$TOKEN" in
-    ROOF|RALPH) printf '%s' "$CUR" | tr '|' '\n' | grep -qxE '(ROOF|RALPH)'; return $? ;;  # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정)
-  esac
   printf '%s' "$CUR" | tr '|' '\n' | grep -qxF "$TOKEN"
 }
 # 반복 루프 플래그 파일 경로 — 존재하는 첫 파일을 출력, 없으면 rc=1
 roof_flag_path() {
   local D="$1"; local N
-  for N in oroof_active oroof_active.json oralph_active oralph_active.json; do  # ROOF-COMPAT(deprecation window 1주기 — 구 RALPH/oralph_active 인식 제거 예정)
+  for N in oroof_active oroof_active.json; do
     if [ -f "${D}/${N}" ]; then printf '%s\n' "${D}/${N}"; return 0; fi
   done
   return 1

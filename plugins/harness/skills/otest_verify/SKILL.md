@@ -132,6 +132,25 @@ Layer_2_강화검증 (v4.2):
   Layer_2 FAIL → otest에 FAIL 보고 → 역라우팅 (otest 대기 유지)
 ```
 
+## design_contract 대조 검증 (design-contract/1 — 세션 design/design_contract.json 이 있을 때만)
+
+> 스키마는 `.claude/config/design_contract.schema.json` 이다. 파일이 없으면 이 절을 건너뛰고(sprint_contract 경로) 기존 검증만 한다. o3 는 경고, o4·o5 는 FAIL 이다.
+
+```yaml
+design_contract_대조:
+  1. 스키마·필수 필드: schema="design-contract/1", conv_id, tier, interfaces[], ownership[], tests[] 존재.
+  2. interfaces[] 대조: 각 name·signature 가 실제 코드에 있는지 Grep 으로 확인하고, consumers 의 호출부가 시그니처와 맞는지 본다. 어긋나면 FAIL.
+  3. ownership[] 대조: git diff 변경 파일이 path_glob·owner 범위 안인지 확인한다. 범위 밖 수정이나 한 경로 소유자 2명 이상이면 FAIL.
+  4. tests[] 대조:
+     - AC 정본(acceptance_criteria.json)의 must AC 가 tests[].ac_ids 에 모두 덮이는지 확인한다. 덮이지 않은 AC 는 경고.
+     - kind=contract 시험은 design 단계 red 기록(design/contract_red.json) 때의 파일 sha 와 지금 sha 가 같아야 한다(구현자가 시험을 고치지 않았다는 증거). 다르면 FAIL.
+     - 단위 시험(kind=unit)은 전부 다시 돌리지 않고 표본 1회만 재실행해 dev/<팀원>/unit_result.json 과 통과/전체가 같은지 대조한다. 다르면 FAIL.
+     - 통합 판정은 계속 AC 기준으로 한다.
+  5. test_axes.ui: {required:false, reason} 선언이 있으면 UI 시험 미실행 판정에 그 선언을 근거로 쓴다(증거 파일 반복 작성 대신). 선언이 없으면 기존 절차를 따른다.
+검증_실패_시:
+  FAIL → otest 에 항목별 FAIL 보고 → 역라우팅. 계약 자체를 고쳐야 하면 phase_step=design 으로 되돌려 계약 시험 red 를 다시 기록한 뒤 build 로 복귀한다.
+```
+
 ## auto/ROOF DONE 전 잔여 계약 검증 (신규 — 2026-08-29)
 
 > 사용자 요청: "done단계 진입할때 auto나 ralph인지를 체크하고... 남은작업이 있다면
@@ -146,10 +165,10 @@ Layer_2_강화검증 (v4.2):
 0_대상_판정 (최우선 — 해당 없으면 즉시 스킵):
   SESSION_DIR = "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}"
   AUTO_ON  = SESSION_DIR/auto 파일 존재 AND 내용 == "ON"
-  ROOF_ON = SESSION_DIR/status 파일에 "ROOF" 토큰 존재 (생성값은 ROOF. 검사는 구 "RALPH" 토큰도 인식 — ROOF-COMPAT, deprecation window 1주기)
+  ROOF_ON = SESSION_DIR/status 파일에 "ROOF" 토큰 존재
              (bash -c 'source ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/state_machine.sh;
                        status_has "${SESSION_DIR}/status" ROOF' — rc 확인 필수, 2>/dev/null 금지.
-              status_has 는 ROOF/RALPH 별칭 양쪽 인식. ROOF-COMPAT)
+              status_has 는 ROOF 토큰만 인식)
   AUTO_ON == false AND ROOF_ON == false → 이 섹션 전체 스킵, 기존 흐름대로 진행
 
 1_goal_json_판정 (F-OTO-2/oroof Phase 2와 동일 알고리즘 재사용):
@@ -171,7 +190,6 @@ Layer_2_강화검증 (v4.2):
 
 2_roof_판정 (oroof_active 존재 시 — ROOF_ON인 경우):
   OROOF_FLAG = SESSION_DIR/oroof_active (또는 oroof_active.json 폴백 — ofinish Step 8과 동일 규칙)
-  ROOF-COMPAT(deprecation window 1주기): 구 세션은 oralph_active / oralph_active.json 도 같은 플래그로 인식한다 (생성은 oroof_active 만)
   criteria_detail[] 각 항목을 LLM이 직접 판정 (빌드/테스트/기능 동작 증거 확인 —
   otest_verify가 이미 수행한 otest_make/otest_ui/otest_log 결과를 재사용 가능)
 
@@ -231,7 +249,7 @@ Layer_2_강화검증 (v4.2):
      plan_resume_context.json 작성 완료 — oplan 재spawn 시 이 파일을 프롬프트에 포함할 것."
   ok_pipeline(메인) 처리 (본 문서가 아닌 ok_pipeline/SKILL.md "otest 완료 후" 절차가 담당):
     1. mcp__oio__session_state(uuid, key="state", value="PLAN")
-    2. current_iteration += 1을 oroof_active(or oroof_active.json, 구 세션은 oralph_active(.json) — ROOF-COMPAT)에 반영
+    2. current_iteration += 1을 oroof_active(or oroof_active.json)에 반영
     3. oplan 재spawn — 프롬프트에 plan_resume_context.json 경로 포함
        ("Skill('oplan_normal') 로딩 전 plan_resume_context.json을 읽고
          fail_items만 대상으로 보완 계획을 세워라. 전체 재계획 금지.")

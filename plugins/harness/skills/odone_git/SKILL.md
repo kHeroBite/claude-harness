@@ -36,6 +36,9 @@ odone_git 실행 = 반드시 commit 후 push까지 완료.
 
 3_커밋:
   git -c core.editor=true commit -F .commit_message.txt
+  생략_통과_재판정 (F-GATE-SKIP-COMMIT): 이번 사이클에 상태 전이 판정 hook 이 시간 초과로 생략·탈출됐으면 커밋이 차단된다.
+    python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/gate_skip_audit.py" --recheck --session <세션 디렉터리> 를 실행해 rc=0 을 받은 뒤 같은 커밋을 다시 한다(rc≠0 이면 판정 실패 항목을 먼저 고친다).
+    recheck 는 bash_exec timeout_ms 를 넉넉히(최대 600000) 주거나 --timeout 을 줄여 실행한다(전체 상한 590초).
 
 4_푸시 (절대 생략 금지 — 항상 자동 실행):
   원칙: 커밋 완료 후 반드시 Skill('opush') 호출
@@ -97,6 +100,8 @@ push_단일_경로 (wt_lib push):
   금지: git 명령으로 직접 올리기, pull --rebase 수동 실행, 원격/브랜치 이름 하드코딩, 강제 push(--force/+refspec/--mirror/--delete)
   전환기_호환: wt_lib.py 가 없는 환경(구 배포본)에서만 기존 방식(push 후 실패 시 pull --rebase 1회)으로 폴백하고 그 사실을 보고한다. wt_lib.py 가 있으면 폴백 금지.
   게이트_대상_저장소: 적용 허가가 필요한 저장소는 --apply-permit 인자 또는 WT_APPLY_PERMIT=1 환경변수를 넘긴다.
+  허가_없이_push_시: 허가 없이 push 해 원본 반영(ff)을 건너뛰었다면 메인이 `post_ask.py add --kind decision --why-user 운영_반영_허가_필요 ...` 로 반영 허가 질문을 사후 질문 큐에 넣는다(ofinish Step 8.5 에서 묻는다).
+    질문에는 이번 사이클 변경 요약·반영하지 않으면 live 에 미반영으로 남는다는 점·관련 파일 전체경로를 자족적으로 적는다.
   rc_대응:
     0: 성공 — 결과 JSON(remote·branch·sha·ff)을 보고
     2: 추적 변경이 남아 있음 — 커밋부터 하고 재실행

@@ -1,6 +1,6 @@
 ---
 name: ox
-description: "o시리즈 완전 미참조 — '/ox' 호출 시 ointaug를 포함한 모든 o시리즈 스킬·파이프라인 라우팅을 일절 경유하지 않고 오리지널 Claude Code 기본 동작으로 즉시 작업에 착수한다. 계획·팀에이전트·테스트·마무리 단계 없이 메인 에이전트가 직접 처리하므로 가장 빠르다. 단순 수정·조회·질문 등 파이프라인 오버헤드가 불필요한 작업, 또는 이전 스킬 컨텍스트 오염을 끊고 싶을 때 사용한다. 파이프라인 바이패스는 ox가 단독으로 담당한다."
+description: "o시리즈 완전 미참조 — '/ox' 호출 시 oia를 포함한 모든 o시리즈 스킬·파이프라인 라우팅을 일절 경유하지 않고 오리지널 Claude Code 기본 동작으로 즉시 작업에 착수한다. 계획·팀에이전트·테스트·마무리 단계 없이 메인 에이전트가 직접 처리하므로 가장 빠르다. 단순 수정·조회·질문 등 파이프라인 오버헤드가 불필요한 작업, 또는 이전 스킬 컨텍스트 오염을 끊고 싶을 때 사용한다. 파이프라인 바이패스는 ox가 단독으로 담당한다."
 invocation:
   user_callable: true
   pipeline_callable: false
@@ -13,14 +13,14 @@ invocation:
 
 ## 절대 규칙
 
-> **o시리즈 호출 0건**: ointaug를 포함하여 어떤 o시리즈 스킬도 호출하지 않는다.
+> **o시리즈 호출 0건**: oia를 포함하여 어떤 o시리즈 스킬도 호출하지 않는다.
 > **즉시 착수**: 확장 질의·분류 배너·계획 수립 없이 사용자 요청을 바로 수행한다.
 
 ## 동작
 
 ```yaml
 호출_시:
-  1. Skill() 호출 없이 즉시 작업 착수 (ointaug 포함 전부 미호출)
+  1. Skill() 호출 없이 즉시 작업 착수 (oia 포함 전부 미호출)
   2. 팀에이전트 spawn 금지 — 메인이 직접 수행
   3. pipeline state 변경 금지 (IDLE 유지)
   4. checkpoint·evidence 마커 기록 금지
@@ -34,7 +34,7 @@ invocation:
   - git 작업: oio bash_exec
 
 금지:
-  - Skill('ointaug') / Skill('ok') / Skill('oplan') / Skill('odev') /
+  - Skill('oia') / Skill('ok') / Skill('oplan') / Skill('odev') /
     Skill('otest') / Skill('odone') / Skill('ofinish') 등 o시리즈 일체
   - Agent() 팀에이전트 spawn
   - pipeline state 전이 (PLAN/DEV/TEST/DONE/FINISH)
@@ -75,7 +75,7 @@ o시리즈 프로세스만 건너뛴다. 아래는 그대로 적용된다.
 ## 다른 스킬과의 차이
 
 ```yaml
-ox   : o시리즈 0건 + ointaug 미발동. 가장 빠름. 계획·검증 없음.
+ox   : o시리즈 0건 + oia 미발동. 가장 빠름. 계획·검증 없음.
 ok   : 전체 파이프라인 (oplan→odev→otest→odone→ofinish). 가장 안전.
 oto  : ok + 자율주행 + 목표 달성까지 반복 검증.
 선택_기준: 검증이 불필요할 만큼 작고 명확한 작업이면 ox, 그 외에는 ok 계열.

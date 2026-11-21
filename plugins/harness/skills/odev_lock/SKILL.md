@@ -1,6 +1,6 @@
 ---
 name: odev_lock
-description: "App-level 의도 Lock. 작업 단위 파일 목록 선점, 세션 간 충돌 방지, Stale Lock 자동 해제. Auto-activates when: multi-session conflicts."
+description: "App-level 의도 Lock. 작업 단위 파일 목록 선점, 세션 간 충돌 방지, Stale Lock 자동 해제."
 invocation:
   user_callable: false
   pipeline_callable: true

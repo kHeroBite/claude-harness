@@ -1,6 +1,6 @@
 ---
 name: domain-winforms
-description: "WinForms UI 디자인 + MDI 폼 템플릿 통합. 레이아웃, DataGridView, MDI 관리, 폼 생명주기, 이벤트, 커스텀 컨트롤, 새 폼 생성 5단계. Auto-activates when: designing UI, creating forms, MDI patterns, layout, DataGridView, form lifecycle, Menu/MemberAuth sync."
+description: "WinForms UI 디자인 + MDI 폼 템플릿 통합. 레이아웃, DataGridView, MDI 관리, 폼 생명주기, 이벤트, 커스텀 컨트롤, 새 폼 생성 5단계."
 invocation:
   user_callable: false
   pipeline_callable: true

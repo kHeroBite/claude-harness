@@ -204,7 +204,7 @@ python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/plan_init.py --projec
 ```
 
 > plan_init 은 docs-map 에 색인 행을 넣으므로 위 3) 다음에 실행한다. 멱등이며 기존 파일을 덮어쓰지 않는다.
-> `--profile` 은 dry-run 이 제안한 값(product|tool|small)을 기본으로 쓰고, 사용자가 프로젝트 성격을 밝혔으면 그 값을 쓴다. 적용 후 `plan_audit.py --project "$TARGET"` rc=0 을 확인한다.
+> `--profile` 은 dry-run 이 제안한 값(product|tool|small)을 기본으로 쓰고, 사용자가 프로젝트 성격을 밝혔으면 그 값을 쓴다. 적용 후 `plan_audit.py --project "$TARGET"` rc=0 을 확인한다. rc=3(판정불가, 상한 도달)이면 `--max-seconds` 를 올려 재실행하고 통과로 읽지 않는다.
 
 ### Step 5.7: bash 이동 alias 등록
 

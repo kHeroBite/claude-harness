@@ -20,6 +20,7 @@ SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
 [ -z "$SESSION_ID" ] && exit 0
 # peer 통지 주기 pull-all 을 백그라운드로 기동한다(입력 없이도 수신, 실패해도 세션을 막지 않음)
 bash "$(dirname "${BASH_SOURCE[0]}")/lib/peer_autopull.sh" "${CLAUDE_PROJECT_DIR:-$(echo "$INPUT" | jq -r '.cwd // "-"' 2>/dev/null)}" >/dev/null 2>&1 </dev/null || true
+bash "$(dirname "${BASH_SOURCE[0]}")/lib/cargo_cleanup_kick.sh" >/dev/null 2>&1 </dev/null || true
 
 UUID="$SESSION_ID"
 # 사이클47 — $HOME 단독 하드코딩 제거 (계획 §1-3).
@@ -42,6 +43,19 @@ fi
 
 # 디렉토리 부재 시 silent skip
 [ -d "$SESSION_DIR" ] || exit 0
+
+# 메인 유휴 알림 워커 기동(1회성 지연 프로세스, lib/main_idle_watch.sh) — 디바운스·state 조기 exit 보다 앞에 둔다.
+# 메인 전용(agent_id 없음, PIPELINE_UUID 미설정 또는 session_id 와 같음) + state≠IDLE 또는 auto=ON 일 때만. 실패해도 아래 흐름 무영향.
+if [ -z "$(echo "$INPUT" | jq -r '.agent_id // empty' 2>/dev/null)" ] && { [ -z "${PIPELINE_UUID:-}" ] || [ "${PIPELINE_UUID}" = "$UUID" ]; }; then
+  _IW_ST=$(head -n1 "$STATE_FILE" 2>/dev/null | awk '{print $1}')
+  _IW_AUTO=$(tr -d '[:space:]' < "${SESSION_DIR}/auto" 2>/dev/null)
+  if { [ -n "$_IW_ST" ] && [ "$_IW_ST" != "IDLE" ]; } || [ "$_IW_AUTO" = "ON" ]; then
+    bash "$(dirname "${BASH_SOURCE[0]}")/lib/main_idle_watch.sh" launch "$SESSION_DIR" \
+      "$(echo "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null)" \
+      "${CLAUDE_PROJECT_DIR:-$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)}" </dev/null >/dev/null 2>&1 || true
+  fi
+fi
+
 mkdir -p "${SESSION_DIR}/logs" 2>/dev/null
 
 # 디바운스: stop_last mtime 2초 이내면 skip (무한 루프 방지)

@@ -22,6 +22,28 @@ SID="$UUID"
 export SID UUID
 SESSION_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}"
 
+# --- [OIA-HYBRID-CTX-RESET] 압축 직후 전문 적재 표식 리셋 (2026-11-21, ADR-079) — SessionStart.sh·PreCompact.sh 와 독립 ---
+# 동작: 자기 세션 폴더(두 base 를 realpath 로 합쳐 중복 제거, 폴더 링크는 따라간다)에서 oia_full_loaded 를 지우고
+#   oia_ctx_reset 을 touch 한다. 게이트는 oia_full_loaded 가 oia_ctx_reset 보다 엄격히 새것일 때만 경량을 인정한다.
+#   세션 폴더가 아직 없으면 할 일이 없다(표식도 없다). 모든 실패는 무시한다(표식이 남아도 다른 두 곳이 같은 일을 한다).
+#   팀원 프로세스(IS_TEAM=true)의 압축은 메인 대화와 무관하므로 건너뛴다.
+_ssc_oia_ctx_reset() {
+  [[ "${UUID:-}" =~ ^[0-9A-Za-z-]+$ ]] || return 0
+  local _d _r _seen="|"
+  for _d in "${CLAUDE_CONFIG_DIR:-}/session-env/${UUID}" "${HOME}/.claude/session-env/${UUID}"; do
+    [[ -d "$_d" ]] || continue
+    _r=$(realpath -e -- "$_d" 2>/dev/null) || continue
+    [[ "$_seen" == *"|${_r}|"* ]] && continue
+    _seen="${_seen}${_r}|"
+    rm -f -- "$_r/oia_full_loaded" 2>/dev/null || true
+    if [[ -L "$_r/oia_ctx_reset" ]]; then rm -f -- "$_r/oia_ctx_reset" 2>/dev/null || true; fi
+    touch -- "$_r/oia_ctx_reset" 2>/dev/null || true
+  done
+  return 0
+}
+if [[ "$IS_TEAM" != "true" ]]; then _ssc_oia_ctx_reset 2>/dev/null || true; fi
+# --- [OIA-HYBRID-CTX-RESET] end ---
+
 # 사이클46 축① — 반대편 base 미러 (compact 복원분이 한쪽에만 남지 않도록)
 source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/session_mirror.sh" 2>/dev/null
 declare -F _mirror_file >/dev/null 2>&1 || _mirror_file() { :; }

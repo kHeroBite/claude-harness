@@ -16,6 +16,7 @@ LIB: ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/role_lib.py   # 이하 ro
 세션_ID: 메인 bash_exec 에는 PIPELINE_UUID·CLAUDE_SESSION_ID 환경변수가 없어 --sid 없이 get·set 을 쓰면 rc=2 SID_MISSING 이다. --sid 값은 hook 이 매 턴 출력하는 `🆔 [UUID]` 의 36자다. 본문의 모든 `role_lib <명령>` 표기에 이 규칙이 적용된다. --sid 를 받지 않는 명령은 norm·list·find·resume-list·menu-items 뿐이며(넣으면 인자 오류) ask-spec·ask-pages·route 는 생략할 수 있다.
 롤_정의: ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/role_defs.json 한 곳(7롤 고정 — all, plan, front, back, qa, ops, host. host 는 `projects:["ai"]` 라 AI 프로젝트에서만 메뉴에 보이고 지정된다. 다른 프로젝트는 6롤이며 host 지정은 rc=2 ROLE_PROJECT_ONLY)
 롤_값_형식: <id>[:<영역>][#<에이전트명>]   # 예 back, back:결제, front#철수, back:결제#철수 (자동 번호 없음, 에이전트명은 /oagent 스킬)
+전체_롤_이름: all 도 에이전트명을 붙일 수 있다(`/orole all#harness`). 영역(all:x)은 계속 rc=2 AREA_UNDEFINED 다. 저장 값(get·find·롤등록·인계)은 `all#harness` 그대로이고, 창 제목에만 `all#` 없이 이름(🎭harness)이 보인다(statusline 배지는 all 이라 지금처럼 생략). 이름 없는 all 다중 세션은 NAME_REQUIRED 없이 그대로 허용하고, 같은 이름의 활성 all 세션이 있으면 NAME_TAKEN 이다.
 자기_세션만: 쓰기는 자기 세션 디렉터리와 자기 레지스트리 항목뿐이다. 타 세션 파일은 쓰지 않는다.
 ```
 
@@ -78,7 +79,7 @@ Other(자유 입력): role_lib norm 으로 정규화. 목록 밖이면 1쪽을 1
   - 롤 변경(/orole)
 절차(UserPromptSubmit hook 이 "📣 [롤등록]" 안내를 주입하면 그대로 수행):
   1. ListAgents 호출
-  2. 대상 = 기존 작업시작 통지 규칙과 같다. 자기 세션 peer_targets.json 의 같은 프로젝트 세션(팀원·RC·offline·자기 자신 제외)
+  2. 대상 = 자기 세션 peer_targets.json 의 같은 프로젝트 세션만(팀원·RC·offline·자기 자신 제외). 정본(ai) 프로젝트여도 다른 프로젝트 세션에는 보내지 않는다.
   3. 대상마다 SendMessage:
      [롤등록][프로젝트:<프로젝트명>][롤:<값>] <내 세션명> — 지금부터 <값>(<표시>) 로 진행 중. <담당>[, 담당 경로 <paths>] 관련 요청은 나에게 보내라
      (UUID·team_name·state 는 넣지 않는다)

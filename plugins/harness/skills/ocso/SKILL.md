@@ -1,6 +1,6 @@
 ---
 name: ocso
-description: "보안 감사. OWASP+STRIDE 기반 C#/.NET 보안 포스처 평가. CI/CD·인프라·Webhook·LLM·스킬 공급망 포함. 수동 전용. Auto-activates when: security audit requested, pre-release security check, compliance review."
+description: "보안 감사. OWASP+STRIDE 기반 C#/.NET 보안 포스처 평가. CI/CD·인프라·Webhook·LLM·스킬 공급망 포함. 수동 전용."
 invocation:
   user_callable: true
   pipeline_callable: false
@@ -270,6 +270,29 @@ FP_규칙:
   - 알려진 레포 경로 스킬 = 신뢰 (경로 확인)
   - 정당한 목적 curl = 대상 URL + 자격증명 변수 함께 사용 시만 플래그
   - SKILL.md는 문서가 아닌 실행 코드 — 발견사항 제외 금지
+```
+
+#### MCP 참조 고정 점검
+
+MCP 서버가 받아 오는 패키지 참조가 고정돼 있는지 정적으로 점검한다. 아이디어 출처는 `ref:ecc@d2ef2680594f:skills/mcp-dependency-review/SKILL.md` 이다(MIT, Copyright (c) 2026 Affaan Mustafa, 아이디어만 참고하고 판정 규칙은 재작성).
+
+```yaml
+호출: python3 -B .claude/scripts/mcp_pin_audit.py --project <프로젝트 루트> [--json]
+대상: <루트>/.mcp.json, <루트>/.claude/agents/*.md 머리말의 mcpServers, <루트>/.claude/settings*.json 의 mcpServers
+성격: 파싱만 한다. 어떤 MCP 서버도 패키지 관리자도 실행하지 않는다. 종료 코드는 항상 0 이며 차단 도구가 아니다.
+출력: --json 이면 {"findings":[{server, source, selector, result, reason}]}
+
+판정_의미:
+  SAFE: 정확 버전 또는 40자 커밋 sha 로 고정
+  HIGH: 버전 없음, latest, 배포 태그(next 등) → 실행할 때마다 다른 코드를 받을 수 있다
+  MEDIUM: ^ ~ >= 와일드카드 같은 범위 지정
+  REVIEW: git+ 주소(커밋 고정 없음), 로컬 경로·스크립트, 해석 불가 → 사람이 확인한다
+
+보고: HIGH·MEDIUM 은 발견사항으로 올리고, REVIEW 는 사유를 읽고 로컬 스크립트처럼 정상인 것과 고정이 필요한 것을 나눈다.
+한계:
+  - SAFE 는 직접 참조만 보증한다. 그 패키지의 전이 의존성과 레지스트리 변조까지 보증하지 않는다.
+  - 로컬 스크립트(python3 <경로>.py 꼴)는 패키지 고정 대상이 아니라 REVIEW 로 나온다. 스크립트 내부 실행 대상은 별도로 읽어야 한다.
+권고_원칙: 고정값은 실제 확인한 버전·커밋을 쓴다. 오늘 최신이라고 기억하는 값을 고정값으로 지어내서 적지 않는다(직접 조회해서 확인한 값만).
 ```
 
 ### Phase 9: OWASP Top 10 (C# 특화)

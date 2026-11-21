@@ -364,6 +364,8 @@ Phase_D_저장:
   이유: 공용 실행기 기본 제한은 5초이고 초과하면 UNDET(rc=3)이다. 잠긴 계약에는 나중에 넣을 수 없어
         판정기 쪽 우회 장치를 따로 만들어야 한다.
   근거: conv_179398000000 D-9 — A2·A4 가 시험을 직접 돌려 7.7s·6.7s 로 UNDET 이 됐다(L-1514).
+  git 항목: git status 는 `git --no-optional-locks status --porcelain -uno` 처럼 쓴다(또는 `GIT_OPTIONAL_LOCKS=0`). 미추적 파일 검사가 시간을 대부분 쓴다(유휴 실측 190ms → `-uno` 7ms).
+        고부하에서 5초를 넘길 수 있는 git 항목은 timeout_sec + cache_inputs 긴 항목으로 선언한다. 판정이 시간 초과로 생략되면 커밋 게이트(F-GATE-SKIP-COMMIT)가 재판정을 요구한다.
 
 7_rc_의미_대조:
   규칙: 1항의 1회 실행 때 rc 숫자만 보지 않는다. 그 rc 가 판정 결과인지 사용법 오류(인자 누락 rc=2 등)인지
@@ -371,6 +373,33 @@ Phase_D_저장:
   이유: 인자 누락으로 시험 본문이 돌지 않아도 rc 는 0 아닌 값 하나로만 보여 \"FAIL\" 로 오인되거나,
         묶음 명령 안에서 다른 rc 에 가려 판정 의미가 바뀐다.
   근거: conv_179400651388 U10 — auto_script 가 test_cc_role_arg.sh 를 bin 인자 없이 불러 rc=2(사용법 오류)였다(L-1521).
+
+보충_시험_판정_줄_우선 (7항 보충):
+  규칙: 판정기가 시험 스크립트를 부르면 시험 판정 줄 우선이다. 시험 스크립트 자신이 출력한 판정 줄(PASS·FAIL·미확인·RACE 등)을
+        1순위로 읽고, 로그·중간 산출물을 판정기에서 다시 계산한 결과로 그 판정을 덮어쓰지 않는다.
+        판정 줄이 없거나 해석할 수 없으면 PASS 로 보지 않고 UNDET(판정불가)으로 둔다.
+  이유: 로그만 다시 계산하면 모델 비순응 같은 실제 FAIL 을 RACE 오차단으로 잘못 분류해 거짓 PASS 를 낸다.
+  근거: L-1565.
+
+8_결과_칸_열거값:
+  규칙: 결과 칸(otest 결과표·ofinish Step 3.5 판정·oto 보고)에는 아래 열거값만 쓴다. 동의어(통과·OK·✅ 등)는 쓰지 않는다.
+        판정 어휘 5종 = PASS · FAIL · UNDET · NOSCRIPT · ALLBLOCKED
+        (goal_autoscript_run.sh 출력 행의 2열: PASS·FAIL·UNDET·NOSCRIPT, 전부 blocked 면 ALLBLOCKED 1행).
+        blocked 항목 칸은 `blocked(<blocked_reason>)` 형식, blocked_by 항목 칸은 `blocked_by(<선행 id>)` 형식으로 적는다.
+  이유: 칸마다 표기가 다르면 grep·집계가 PASS 를 놓치거나 UNDET 를 통과로 오독한다.
+  근거: ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/goal_autoscript_run.sh 출력 문자열(printf 의 PASS·FAIL·UNDET·NOSCRIPT·ALLBLOCKED).
+
+9_기록_트리:
+  규칙: 기록 파일 7종의 위치·수명·소유자·정리 시점은 아래와 같다(스킬·hook Grep 실측, 못 찾은 것은 미확인).
+    goal.json: 세션 디렉터리 ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/goal.json. oplan_normal Phase 0 이 생성. 정리는 ofinish pre_cleanup_3c 가 사본 보관 뒤 삭제.
+    goal_{goal_id}_completed.json: 같은 세션 디렉터리. 소유자 ofinish pre_cleanup_3c(copy→unlock→delete). 보관본이며 삭제하지 않는다. 이후 정리 시점은 미확인.
+    next_action.json: 세션 디렉터리. 작성은 메인(ofinish 직전·oto carryover). 소비 때 logs/consumed_autoloop_*.json 또는 logs/consumed_carryover_*.json 으로 이동.
+    oto_incomplete.json: 세션 디렉터리(추정, 정확한 경로는 oto SKILL.md 확인 필요). 작성은 oto 메인, early_term·blocked_after_retries·runaway 때만. 정리 시점은 미확인.
+    auto_decisions.jsonl: 세션 디렉터리. oto 가 session_state append 로 1건마다 3줄 기록. 정리 시점은 미확인.
+    logs/gas_cache: <세션>/logs/gas_cache/<key>.res·.run·.log. goal_autoscript_run.sh 가 작성(otest 가 미리 돌려 둘 수 있음). 정리 시점은 미확인.
+    consumed_carryover: <세션>/logs/consumed_carryover_<YYYYmmdd_HHMMSS>.json. oto 가 next_action.json 소비 때 이동 생성. 같은 chain_root 개수가 runaway 판정(OTO_CYCLE_HARD_MAX 기본 30)에 쓰인다. 정리 시점은 미확인.
+  이유: 파일이 어디 있고 누가 지우는지 몰라 잔존·중복 삭제·유실이 생긴다.
+  근거: ${HARNESS_HOME:-$HOME/.harness}/current/skills/ofinish/SKILL.md·${HARNESS_HOME:-$HOME/.harness}/current/skills/oto/SKILL.md 와 ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/goal_autoscript_run.sh Grep.
 
 권장_구현_형태:
   판정 로직은 별도 스크립트 파일로 분리하고 auto_script 는
@@ -391,14 +420,17 @@ Phase_D_저장:
 
 ### §5.2 판정기 가정 점검
 
-판정기(auto_script 와 그가 부르는 판정 스크립트)를 쓸 때 확인 없이 정한 가정이 "의도한 구현으로도 PASS 할 수 없는 판정기"를 만든다. F-GOALAS-1·8 은 수정 전 FAIL 만 보므로 이런 판정기를 잡지 못한다. 작성자는 새 항목마다 아래 4문항에 답하고 근거 필드에 적는다.
+판정기(auto_script 와 그가 부르는 판정 스크립트)를 쓸 때 확인 없이 정한 가정이 "의도한 구현으로도 PASS 할 수 없는 판정기"를 만든다. F-GOALAS-1·8 은 수정 전 FAIL 만 보므로 이런 판정기를 잡지 못한다. 작성자는 새 항목마다 아래 7문항에 답하고 근거 필드에 적는다.
 
 ```yaml
-4문항:
+7문항:
   1. 구현 형태: 판정이 전제한 구현 언어·파일 형태가 계획서와 배정표의 행에서 확인한 것과 같은가?
   2. HTTP 메서드: 판정이 쓰는 메서드(GET·HEAD 등)를 서버에 실제로 호출해 실측했는가?
   3. 함수 시그니처: 계획이 요구하지 않은 인자 수·접근자·반환형을 추측해 판정에 넣지 않았는가? 요구하지 않았다면 이름과 순서만 본다.
   4. 바이너리 문자열 인코딩: .dll·.exe 안의 문자열을 바이트로 찾을 때 저장 인코딩(예 .NET 문자열 상수는 UTF-16LE)을 고려했는가?
+  5. git 출력 인코딩: 경로를 git 출력으로 비교하면 `git -c core.quotepath=off` 를 쓰는가? 쓰지 않으면 한글 경로가 8진 이스케이프로 나와 거짓 FAIL 이 된다.
+  6. 신규 판정 기준 ref: "이번 가지 신규" 를 원격 main(origin/master 등) 기준으로 보면 push 뒤 차이가 0 이 되어 거짓 FAIL 이다. 사이클 시작 시 고정한 시작 커밋 sha(예 goal.json 에 base_sha 기록)를 기준으로 쓰는가?
+  7. 분할 안정성: 검사 스크립트를 300줄 규칙으로 나눌 때 잠긴 acceptance 가 grep 하는 상수·함수의 파일 위치를 바꾸지 않았는가? 옮기면 원 파일에 재수출·별칭을 남긴다.
 
 근거_필드 (새 acceptance 항목에 기재):
   plan_ref: 판정 근거가 된 계획서 위치. 세션 기준 상대 경로 또는 절대 경로에 `파일:행` 형식.
@@ -407,7 +439,7 @@ Phase_D_저장:
 ```
 
 - F-GOALAS-10 과의 관계. F-GOALAS-10 은 goal.json 쓰기 시점에 새 항목만 검사하는 물리 차단이다. 이 절은 그 앞에서 작성자가 먼저 자문하는 점검이다.
-- 기계가 검사하는 것은 필드의 존재와 형식이다. pass_proof 의 진위와 시그니처 추측 같은 의미 판단은 기계로 가릴 수 없으므로 4문항에 직접 답해야 한다.
+- 기계가 검사하는 것은 필드의 존재와 형식이다. pass_proof 의 진위와 시그니처 추측 같은 의미 판단은 기계로 가릴 수 없으므로 7문항에 직접 답해야 한다.
 - 이미 잠긴 항목에는 소급하지 않는다.
 
 ## §6 저장 위치

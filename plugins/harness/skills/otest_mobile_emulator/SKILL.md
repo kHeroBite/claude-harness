@@ -23,7 +23,7 @@ invocation:
 
 에뮬은 소프트웨어 렌더·호스트 자원 경합 영향이 있다 → **성능·실제 푸시 수신 결론은 실기기(`otest_mobile_phone`)로 낸다.** 실측 차이(같은 APK·계정·서버): 로그인→차트 실기 3.65초 vs 에뮬 31.64초(약 8.7배), 108MB 설치 8.9초 vs 89.6초(약 10배) — otest_mobile L2.
 실기기를 쓰다가 기기가 빠지면(외출 등) 이 스킬로 이어 가고, 돌아오면 실기기로 되돌린다 — otest_mobile L21(`device_watch.sh`·`test_ledger.py`). 실기기 필수 항목은 여기서 대신 하지 않고 '실기기 대기' 로 둔다.
-**대기 기동** — 실기기로 테스트하는 동안에도 이 에뮬을 미리 띄워 두고(quick-boot 스냅샷 허용) 같은 APK 를 설치해 둔다. 전환이 수십 초 안에 끝난다. 에뮬에서만 나는 ANR/지연은 "에뮬 한정" 으로 분류하고 실기기 재현을 시도한 뒤 우선순위를 정한다.
+**대기 기동** — 실기기로 테스트하는 동안에도 이 에뮬을 미리 띄워 두고(콜드 부팅 `-no-snapshot` 유지 — 스냅샷 허용 안 함) 같은 APK 를 설치해 둔다. 전환이 수십 초 안에 끝난다. 에뮬에서만 나는 ANR/지연은 "에뮬 한정" 으로 분류하고 실기기 재현을 시도한 뒤 우선순위를 정한다.
 
 ## Step 1 — AVD 기동
 
@@ -32,6 +32,7 @@ bash scripts/avd_boot.sh --list                       # 사용 가능한 AVD
 bash scripts/avd_boot.sh <AVD> 5554 4096              # 포트 5554 → SERIAL=emulator-5554, 게스트 메모리 4GB
 ```
 
+- `avd_boot.sh` 는 항상 `-no-snapshot` 으로 기동한다(스냅샷 불러오기·저장 모두 끔, 매번 콜드 부팅 — 필수). emulator 를 직접 부를 때도 `-no-snapshot` 을 반드시 붙이고 `-no-snapshot-save` 단독으로 대신하지 않는다.
 - 이미 `device` 인 같은 포트가 있으면 재기동하지 않는다(다른 세션이 쓰는 중일 수 있음 — 종료 금지).
 - 부팅 판정은 `getprop sys.boot_completed == 1`. 그 뒤 `wm size`/`wm density` 를 기록한다.
 - 백그라운드 기동은 `nohup ... & disown` (run_in_background 금지).
@@ -90,6 +91,7 @@ wait
 root_진단: anr_catcher.sh 의 debuggerd 스택은 userdebug 이미지에서만 — Play Store 이미지는 불가
 빈_덤프: 메인 스레드가 바쁘면 uiautomator 빈 덤프 — tapx.sh 경유 필수
 종료: 이 스킬이 기동한 AVD 만 종료한다(adb -s <serial> emu kill). 다른 세션 AVD 종료 금지
+종료_후_정리: 종료 확인 뒤 기동한 AVD 의 snapshots/ 하위 삭제·시험용 임시 AVD 삭제(avdmanager delete avd)·quickbootChoice.ini saveOnExit = false 보장·영속 AVD 는 .harness_owned 표식으로 보존을 한다(절차는 otest_mobile_emulator_bg 5-1절). 사용자 AVD 는 대상 아님. 누적분 점검은 harness_cleanup.py --scope emulator(기본 dry-run, 삭제는 --apply)
 검색앱_가로채기: 하드웨어 키보드 모드 에뮬은 Gboard 가 하단 얇은 띠(약 132px)로 떠 있어 kb 판정이 늘 true 이고, 로그인·탭 도중 띠의 검색 버튼이 눌려 구글 검색 앱(com.google.android.googlequicksearchbox)이 앞으로 튀어나와 조작을 가로챈다(2026-10-08 실측 4회). 매 단계 topResumedActivity 가 대상 앱인지 확인하고, 반복되면 승인 후 에뮬에서만 pm disable-user → 끝나면 pm enable + pm list packages -d 로 원복 확인
 ```
 
@@ -100,3 +102,4 @@ root_진단: anr_catcher.sh 의 debuggerd 스택은 userdebug 이미지에서만
 3. 실행 중 `wm size` 변경만으로 "태블릿 기동 레이아웃 검증" 완료 처리(앱 재기동 없이)
 4. 한 AVD 에서 계정 병렬 로그인
 5. 내가 띄우지 않은 에뮬 종료
+6. `-no-snapshot` 없이 에뮬 기동, 종료 후 스냅샷·임시 AVD 정리 생략

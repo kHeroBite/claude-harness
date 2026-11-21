@@ -1,7 +1,7 @@
 #!/bin/bash
 # 단일 기기 adb 조작 헬퍼 — 캡처·UI 덤프·탭·입력·로그 (실기기·에뮬 공용, 프로젝트 고유값은 환경변수)
 # 필수 환경변수: ADB(adb 실행 파일), SERIAL(대상 시리얼), PKG(패키지), ACT(메인 액티비티)
-# 선택 환경변수: OUT(작업 디렉토리, 기본 ./otest_mobile_out), SHOTS(캡처 저장 디렉토리, 기본 $OUT/shots),
+# 선택 환경변수: OUT(작업 디렉토리, 기본 ${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out), SHOTS(캡처 저장 디렉토리, 기본 $OUT/shots),
 #               NO_ANR_WAIT=1(ANR 대화상자 자동 Wait 끔)
 # 사용: madb.sh shot <이름> | dump [필터] | tap X Y | text S | key K | swipe X1 Y1 X2 Y2 [ms]
 #       start | stop | clear | logc | log <정규식> [줄수] | fatal | sh <셸명령...> | login <ID> <X> <Y> [PW]
@@ -10,7 +10,7 @@
 #   키보드 자체를 찍거나 입력창 탭으로 키보드를 띄우는 단계만 KB_KEEP=1 로 끈다.
 export LC_ALL=C.UTF-8
 : "${ADB:?ADB 환경변수 필요}" "${SERIAL:?SERIAL 환경변수 필요}"
-OUT=${OUT:-./otest_mobile_out}; SHOTS=${SHOTS:-$OUT/shots}
+OUT=${OUT:-${OTEST_MOBILE_OUT:-${CLAUDE_JOB_DIR:-${TMPDIR:-/tmp}}/otest_mobile_out}}; SHOTS=${SHOTS:-$OUT/shots}
 mkdir -p "$OUT" "$SHOTS"
 A() { "$ADB" -s "$SERIAL" "$@" 2>&1 | tr -d '\r'; }
 # 키보드 표시 판정 — 기기·안드로이드 버전마다 키 이름이 달라 우선순위로 흡수한다.

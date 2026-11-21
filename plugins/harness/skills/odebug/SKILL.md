@@ -1,10 +1,10 @@
 ---
 name: odebug
-description: "체계적 디버깅 + 교착 대응. 근본 원인 분석 후 수정. otest_run/ok_pipeline/otestui 실패 시 호출. 사용자 직접 호출(/odebug) 시 팀에이전트 spawn. 관점 전환(구 othink) 포함."
+description: "체계적 디버깅 + 교착 대응. 근본 원인 분석 후 수정. otest_run/ok_pipeline/otest_ux 실패 시 호출. 사용자 직접 호출(/odebug) 시 팀에이전트 spawn. 관점 전환(구 othink) 포함."
 invocation:
   user_callable: true
   pipeline_callable: true
-  called_by: [otest_run, ok_pipeline, otestui, odev, 사용자]
+  called_by: [otest_run, ok_pipeline, otest_ux, odev, 사용자]
   calls: []
 ---
 # odebug — 체계적 디버깅
@@ -15,7 +15,7 @@ invocation:
 
 ```yaml
 사용자_직접_호출 (/odebug 슬래시 명령):
-  판단_기준: system-reminder에 `💬 [IDLE 직접처리]` 또는 `⚡ [슬래시 명령] oi 바이패스 — /odebug` 컨텍스트
+  판단_기준: system-reminder에 `💬 [IDLE 직접처리]` 또는 `⚡ [슬래시 명령] 라우팅 바이패스 — /odebug` 컨텍스트
   동작: 팀에이전트 spawn (메인 컨텍스트 보호)
   절차:
     1. entry_tier=OK 기록 (IDLE 유지 — state 전이 절대 금지)
@@ -28,7 +28,7 @@ invocation:
     4. 완료 수신 → ofinish(경량 — TeamDelete + IDLE)
   state_원칙: IDLE 유지 (state=PLAN/DEV/TEST 설정 절대 금지)
 
-내부_호출 (otest_run/ok_pipeline/otestui/odev에서 호출 시 또는 내부_호출=true 플래그):
+내부_호출 (otest_run/ok_pipeline/otest_ux/odev에서 호출 시 또는 내부_호출=true 플래그):
   판단_기준: 호출 컨텍스트가 팀에이전트 (PIPELINE_UUID 보유) 또는 내부_호출=true 명시
   동작: 아래 Quick Debug / 경량 모드 / Standard Debug 4 Phase 직접 실행 (기존 동작 유지)
   비고: 파이프라인 내부 호출은 spawn 강제하지 않음 (이중 spawn 방지)

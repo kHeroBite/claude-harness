@@ -1,6 +1,6 @@
 ---
 name: odev_simplify
-description: "코드 단순화/효율화. 재사용성, 불필요한 복잡도, 중복 코드 검증 + 수정. Auto-activates when: medium/full scale implementation completed."
+description: "코드 단순화/효율화. 재사용성, 불필요한 복잡도, 중복 코드 검증 + 수정."
 invocation:
   user_callable: false
   pipeline_callable: true

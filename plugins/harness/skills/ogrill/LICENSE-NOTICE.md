@@ -64,7 +64,7 @@ SOFTWARE.
 | 차이점 | deep-interview / grill-me | ogrill (본 스킬) |
 |--------|---------------------------|-----------------|
 | 언어 | 영어 | 한국어 (모든 본문/예시) |
-| 호출 위치 | 독립 실행 | ointaug → ogrill → oplan 파이프라인 통합 |
+| 호출 위치 | 독립 실행 | oia → ogrill → oplan 파이프라인 통합 |
 | 질문 도구 | 자유 양식 | AskUserQuestion 도구 1회 1질문 규약 |
 | 종료 기준 | deep-interview 5축만 | deep-interview 5축 + grill-me 결정트리 매핑 |
 | 자동 호출 | 수동 | UserPromptSubmit hook의 권장 메시지(자동 호출은 LLM 의지에 의존, 강제 X) |

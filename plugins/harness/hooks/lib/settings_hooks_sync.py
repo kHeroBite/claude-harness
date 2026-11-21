@@ -3,7 +3,10 @@
 """사용법: settings_hooks_sync.py [--check] [--force] [--retire] <canonical> <target>
 
 - canonical 의 hooks 키만 target 에 반영한다 (다른 키는 불변).
-- 변경이 있을 때만 tmp+os.replace 로 쓰고, <target>.bak-sync-<ts> 를 보관한다 (최근 3개).
+- 변경이 있을 때만 tmp+os.replace 로 쓰고, 백업 <대상 파일명>.<대상 절대경로 sha1 8자>.bak-sync-<ts> 를 보관한다 (대상별 최근 3개).
+  [TODO-063] 백업은 대상 옆이 아니라 백업 폴더에 둔다. 폴더는 SETTINGS_HOOKS_SYNC_BAKDIR 또는 이 스크립트 실경로 기준
+  ../backup/settings_hooks_sync 다(hooks/backup 은 layout 감사 제외·git 무시 대상). 대상 옆 사본이 worktree 에 남아
+  layout 감사를 깨던 L-1561 을 막는다.
 - 파싱 실패/부재 시 exit 0, 무변경.
 - --check: 차이만 출력. 차이 있으면 exit 1, 없으면 exit 0. 대상에만 있는 hook 이 있으면 함께 출력한다.
 - [사이클182 L-616] hooks 키를 통째로 덮어쓰므로, 대상에만 있는 hook((이벤트, 스크립트명) 기준)이 있으면
@@ -17,6 +20,7 @@
   묘비 쓰기에 실패하면 대상은 바꾸지 않고 exit 3 을 낸다.
 """
 import glob
+import hashlib
 import json
 import os
 import re
@@ -81,6 +85,14 @@ def _retire_add(pairs):
         return False
 
 
+def _bak_prefix(target_p):
+    """[TODO-063] 대상별 백업 경로 접두사 — <백업 폴더>/<대상 파일명>.<대상 절대경로 sha1 8자>"""
+    d = os.environ.get("SETTINGS_HOOKS_SYNC_BAKDIR") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "backup", "settings_hooks_sync")
+    tag = hashlib.sha1(os.path.abspath(target_p).encode("utf-8", "surrogateescape")).hexdigest()[:8]
+    return os.path.join(d, "%s.%s" % (os.path.basename(target_p), tag))
+
+
 def _retired():
     """{(이벤트, 스크립트명)} — 묘비 파일(_retired_path) 기준"""
     d = _load(_retired_path())
@@ -132,9 +144,11 @@ def main(argv):
     new["hooks"] = canon["hooks"]
     try:
         ts = time.strftime("%Y%m%d-%H%M%S")
-        bak = "%s.bak-sync-%s" % (target_p, ts)
+        prefix = _bak_prefix(target_p)
+        bak = "%s.bak-sync-%s" % (prefix, ts)
         with open(target_p, "rb") as f:
             raw = f.read()
+        os.makedirs(os.path.dirname(bak), exist_ok=True)
         with open(bak, "wb") as f:
             f.write(raw)
         tmp = "%s.tmp-sync-%d" % (target_p, os.getpid())
@@ -142,7 +156,7 @@ def main(argv):
             json.dump(new, f, ensure_ascii=False, indent=2)
             f.write("\n")
         os.replace(tmp, target_p)
-        for old in sorted(glob.glob(target_p + ".bak-sync-*"))[:-3]:
+        for old in sorted(glob.glob(glob.escape(prefix) + ".bak-sync-*"))[:-3]:
             try:
                 os.remove(old)
             except OSError:

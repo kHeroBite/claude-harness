@@ -21,6 +21,8 @@ description: 프로젝트 정본 문서 체계(plan/·test_root·tools_root)를 
 
 경로 지정 우선순위는 `<프로젝트 루트>/.claude/docs_gate.json` 의 `canon.{plan_root,test_root,tools_root,ref_root}` → `index.json` 의 `assets` → 기본값(`plan`·`test`·`tools`·`ref`) 순이다.
 기존 시험 폴더가 있으면 새로 만들지 말고 그 경로를 test_root 로 지정한다.
+- `canon.test_root` 는 문자열 또는 배열이다. 시험 폴더가 여럿인 저장소는 배열로 모두 선언한다(예: `["tests", ".claude/hooks/tests", ".claude/scripts/tests"]`). `contract/<주제>/`(계약 시험)·`unit/<모듈>/`(단위 시험) 하위를 둘 수 있다.
+- `canon.design_root` 는 루트 `design/` 같은 설계 정본 폴더를 쓰는 프로젝트가 선언할 때만 인정하며, 선언하면 plan_audit 이 plan 하위와 같은 규칙으로 감사한다. 선언이 없으면 설계는 plan/03~07 에 두고 키 `design_contract` 로 참조한다.
 
 ### test_root 구조
 
@@ -101,6 +103,7 @@ ${REF_STORE:-~/ref-store}/<프로젝트>/<id>@<커밋 12자>/   원본 층(저�
 | erd | `05_데이터/01_ERD.md` (to-be) | 설계 | oplan: 스키마 설계 (as-built 는 DATABASE.md) |
 | screens | `06_화면/01_화면목록_메뉴.md`·`02_화면기획서.md` | 설계 | oplan: UI 사이클 |
 | api | `07_인터페이스/01_API설계.md` | 설계 | oplan |
+| design_contract | 세션 `design/design_contract.json`(PLAN→DEV 전이 게이트). 확정 설계는 `03_아키텍처`·`05_데이터`·`06_화면`·`07_인터페이스` 로 승격 | 설계(design 단계) | oplan: 인터페이스·소유·시험 축 확정 / odone_docs: plan/03~07 승격 |
 | test_plan | `08_시험/01_시험계획.md` | 시험(o3+ 새 기능) | otest |
 | test_cases | `08_시험/02_시험케이스.md` | 시험 | otest |
 | test_report | `08_시험/03_시험결과서.md` | 검증 | otest_evidence (요약만) |
@@ -260,12 +263,13 @@ DEV 전이 게이트(`PreToolUse_plan_ref_gate.sh`)는 계획서의 `## 정본 �
 python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/plan_init.py --project <프로젝트 루트> [--profile product|tool|small]
 python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/plan_init.py --project <프로젝트 루트> --profile <p> --apply
 
-# 감사 — rc 0 정상 / 1 오류 / 2 실행 실패, --strict 는 고아를 오류로
-python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/plan_audit.py --project <프로젝트 루트> [--strict] [--json]
+# 감사 — rc 0 정상 / 1 오류 / 2 실행 실패 / 3 판정불가(상한 도달), --strict 는 고아를 오류로
+python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/plan_audit.py --project <프로젝트 루트> [--strict] [--json] [--max-files N] [--max-seconds S]
 ```
 
 - `--profile` 을 생략하면 init 이 제안한다. DATABASE.md 나 화면·서버 하위 프로젝트가 있으면 product, 하네스·스크립트 위주면 tool, 그 밖은 small 이다.
 - `--apply` 는 프로필 파일 생성과 docs-map 행 추가를 한다. 적용 후 `md_audit.py --project <루트>` 와 `plan_audit.py --project <루트>` 가 둘 다 rc=0 이어야 한다.
+- plan_audit 의 rc=3 은 오류는 없지만 상한(기본 파일 2000개·60초)에 닿아 일부 파일을 생략했다는 판정불가다. `--max-seconds`·`--max-files` 를 올려 다시 돌리고, 그래도 3 이면 판정 불가로 보고하며 통과로 읽지 않는다. 오류가 있으면 상한과 무관하게 rc=1 이다.
 - 호출 지점은 ocopy(새 프로젝트)와 odone_docs(o3+ 사이클에서 plan root 가 없을 때)다.
 - 감사 항목은 색인 누락(고아)·깨진 참조·판 사본 이름·생성물(`__pycache__`·bin·obj)·1MB 초과·자격증명 패턴·300줄 초과·선언 문서 부재·README 의 `대체됨` 미정리·색인표 이유 칸 공란이다.
 

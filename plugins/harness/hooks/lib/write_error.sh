@@ -17,6 +17,61 @@ _get_error_log() {
 }
 
 # ─────────────────────────────────────────────
+# _err_transcript_line: errors.md 헤더용 트랜스크립트 줄 출력
+# 인자: $1=UUID  $2=모드(new: 시작 라인=현재 줄 수 / existing: 시작 라인=0)
+# 우선순위: TRANSCRIPT_PATH(호출 hook 이 넘긴 값) → projects/*/<uuid>.jsonl 최신 mtime 1개
+# worktree 세션은 프로젝트 슬러그가 달라 projects/* 와일드카드를 쓴다(자기 UUID 파일명만, 존재만 확인)
+# 출력: "- 트랜스크립트: <경로>#<라인>" 또는 "- 트랜스크립트: 없음"
+# ─────────────────────────────────────────────
+_err_transcript_line() {
+  local uuid="${1:-}"
+  local mode="${2:-new}"
+  local tp="${TRANSCRIPT_PATH:-}"
+  local line=0
+  if [ -z "$tp" ] || [ ! -f "$tp" ]; then
+    tp=""
+    # UUID 형식이 아니면 glob 을 만들지 않는다(와일드카드 주입 방지)
+    case "$uuid" in
+      ''|unknown|*[!A-Za-z0-9_-]*) ;;
+      *)
+        tp=$(ls -t "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects/*/"${uuid}.jsonl" 2>/dev/null | head -n 1)
+        ;;
+    esac
+  fi
+  if [ -z "$tp" ] || [ ! -f "$tp" ]; then
+    echo "- 트랜스크립트: 없음"
+    return 0
+  fi
+  if [ "$mode" = "new" ]; then
+    line=$(wc -l < "$tp" 2>/dev/null | tr -d ' ')
+  fi
+  echo "- 트랜스크립트: ${tp}#${line:-0}"
+}
+
+# ─────────────────────────────────────────────
+# _err_ensure_transcript_line: 기존 헤더에 트랜스크립트 줄이 없으면 1회 보강
+# 인자: $1=errors.md 경로(자기 세션 것)  $2=UUID
+# 헤더(첫 '---' 이전)에 "- 트랜스크립트:" 가 없을 때만 "- 생성:" 줄 뒤에 삽입(시작 라인 #0)
+# ─────────────────────────────────────────────
+_err_ensure_transcript_line() {
+  local elog="${1:-}"
+  local uuid="${2:-}"
+  [ -f "$elog" ] || return 0
+  if sed -n '1,/^---$/p' "$elog" 2>/dev/null | grep -q '^- 트랜스크립트:'; then
+    return 0
+  fi
+  sed -n '1,/^---$/p' "$elog" 2>/dev/null | grep -q '^- 생성:' || return 0
+  local tline
+  tline=$(_err_transcript_line "$uuid" existing)
+  local tmp="${elog}.tl.$$"
+  _ETL="$tline" awk '
+    !done && /^- 생성:/ { print; print ENVIRON["_ETL"]; done=1; next }
+    { print }
+  ' "$elog" > "$tmp" 2>/dev/null && mv -f "$tmp" "$elog" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  return 0
+}
+
+# ─────────────────────────────────────────────
 # init_error_md: error md 헤더 초기화
 # 인자: $1=OOID  $2=SESSION_ID  $3=TRANSCRIPT_PATH(optional)
 # ─────────────────────────────────────────────
@@ -36,13 +91,15 @@ init_error_md() {
 
   local timestamp
   timestamp=$(date '+%Y-%m-%d %H:%M:%S')
+  local tline
+  tline=$(TRANSCRIPT_PATH="${transcript_path:-${TRANSCRIPT_PATH:-}}" _err_transcript_line "$uuid" new)
 
   cat > "$error_log" << HEADER
 # 오류 추적 로그
 - 세션: ${uuid}
 - ooid: ${ooid}
 - 생성: ${timestamp}
-- 트랜스크립트: ${transcript_path:-없음}
+${tline}
 
 ---
 
@@ -67,8 +124,11 @@ write_error() {
     local ts
     ts=$(date '+%Y-%m-%d %H:%M:%S')
     local uuid="$SESSION_ID"
-    printf "# 오류 추적 로그\n- 세션: %s\n- 생성: %s\n\n---\n\n" \
-      "$uuid" "$ts" > "$error_log"
+    printf "# 오류 추적 로그\n- 세션: %s\n- 생성: %s\n%s\n\n---\n\n" \
+      "$uuid" "$ts" "$(_err_transcript_line "$uuid" new)" > "$error_log"
+  else
+    # 기존 헤더에 트랜스크립트 줄이 없으면 1회 보강(자기 errors.md 만)
+    _err_ensure_transcript_line "$error_log" "${SESSION_ID:-}"
   fi
 
   # 에러 순번 (grep -c는 매칭 없을 때 exit 1 → "0\n0" 문제 방지)
@@ -124,8 +184,8 @@ write_user_request() {
   if [ ! -f "$error_log" ]; then
     local ts
     ts=$(date '+%Y-%m-%d %H:%M:%S')
-    printf "# 오류 추적 로그\n- 세션: %s\n- 생성: %s\n\n---\n\n" \
-      "$uuid" "$ts" > "$error_log"
+    printf "# 오류 추적 로그\n- 세션: %s\n- 생성: %s\n%s\n\n---\n\n" \
+      "$uuid" "$ts" "$(_err_transcript_line "$uuid" new)" > "$error_log"
   fi
 
   local ts

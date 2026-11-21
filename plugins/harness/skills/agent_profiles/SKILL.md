@@ -24,6 +24,7 @@ invocation:
 [필수 규칙]
 - SendMessage 는 지연 로드 도구 — 첫 사용 전 ToolSearch(query='select:SendMessage') 로 스키마 로드 필수 (미로드 상태 호출은 InputValidationError)
 - 파일 수정: MCP oio 최우선 (mcp__oio__file_edit/write/read). NTFS rsync 자동 처리
+- 막히거나 지시가 모호하면 추측으로 진행하지 말고 team-lead 에게 SendMessage 로 먼저 질문한다. 질문에는 막힌 지점과 추측 후보를 담는다.
 - [GUARD_NO_BYPASS] 가드·time_budget 이 차단하거나 보류하면 표현을 바꾸거나 다른 도구(예: file_write 차단 후 bash_exec 쓰기)로 같은 대상에 쓰는 우회를 금지한다. 같은 도구로 재시도하거나 SendMessage 로 team-lead 에 보고한 뒤 대기하라(L-597). 실측 근거는 2026-10-16 odone-2(표현 변경)와 odone-4(file_write 차단 후 bash_exec 쓰기) 2건이다.
 
 [oio MCP 독점 — 절대 규칙 (Bash·Read·Edit·Write 사용 금지. write_guard.sh 차단)]

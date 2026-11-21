@@ -1,6 +1,6 @@
 ---
 name: domain-fileops
-description: "파일 수정/생성/삭제의 Low-level 드라이버. 환경 감지(NTFS/EXT4), NTFS 안전 절차(cp→Edit→rsync), 원자적 파일 Lock, Stale Lock 자동 해제. Auto-activates when: file modification, NTFS safety, file locking, multi-session conflict prevention."
+description: "파일 수정/생성/삭제의 Low-level 드라이버. 환경 감지(NTFS/EXT4), NTFS 안전 절차(cp→Edit→rsync), 원자적 파일 Lock, Stale Lock 자동 해제."
 invocation:
   user_callable: false
   pipeline_callable: true

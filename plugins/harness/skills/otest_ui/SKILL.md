@@ -38,7 +38,9 @@ ui_touched.json_우선_판단:
   경로: $HOME/.claude/session-env/${UUID}/evidence/ui_touched.json
   touched=true  → UI 테스트 실행 (git diff 무관)
   touched=false → UI 테스트 건너뜀 (ui_test_done_skipped 생성)
-  부재          → 기존 git diff 폴백 사용
+  부재          → 먼저 자동 판정을 직접 실행한다(1차 경로 — Step_1.5 의 0번과 같은 명령):
+                  python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/ui_touched_auto.py" --session-dir "$HOME/.claude/session-env/${UUID}"
+                  그래도 부재(스크립트가 무동작 판정)면 기존 git diff 폴백 사용
   user_override=true → 모든 tier 무조건 실행
 ```
 
@@ -93,6 +95,15 @@ Step_1_criteria_로드:
 Step_1.5_ui_touched_확인:
   시점: Step_1(criteria 로드) 완료 후, Step_2(UI 변경 감지) 진입 전
   절차:
+    0. ui_touched.json 이 부재하거나 source=ui_touched_auto 이면 자동 판정을 직접 실행한다(1차 경로):
+       mcp__oio__bash_exec(command='python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/ui_touched_auto.py" --session-dir "$HOME/.claude/session-env/${UUID}"')
+       · 이번 사이클 변경 파일(pipeline_start_time 이후 커밋·작업 트리·미추적·기본 브랜치 대비)을 git 으로 실측해
+         UI 파일 0건이면 touched=false, 1건 이상이면 touched=true 를 source=ui_touched_auto 로 기록한다.
+       · UI 판정은 oplan_normal Step_8.5 UI_PATTERN_REGEX ∪ .cshtml 이다.
+       · 무동작(파일 미생성·무변경) 조건: 사유 있는 ui_test_not_required, source 가 다른 기존 json, user_override=true,
+         O5, git 실패·timeout, 변경 0건. 이때는 기존 요구(UI 마커 필요)가 그대로 유지된다.
+       · otest_done 쓰기 직후 PostToolUse_ui_marker_lint.sh 도 같은 스크립트를 보조로 실행한다(부하 시 빠질 수 있어 1차는 직접 실행).
+       · 실측 근거 없이 ui_touched.json·ui_test_not_required 를 손으로 쓰지 않는다.
     1. ui_touched.json 읽기:
        mcp__oio__file_read(path="$HOME/.claude/session-env/${UUID}/evidence/ui_touched.json")
     2. 사용자 override 우선:

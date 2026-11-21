@@ -120,7 +120,21 @@ MISSING=""
 [ -z "$SUBTYPE" ] && MISSING="${MISSING}subagent_type "
 [ -z "$NAME" ]    && MISSING="${MISSING}name "
 
-[ -z "$MISSING" ] && exit 0
+# ── [SWEEP-IDLE-WARN] 2026-11-15: 메인이 state=IDLE 에서 팀원을 spawn 하면 경고만 한다(차단 아님) ──
+#   IDLE 이면 Stop_orphan_agent_sweep.sh 가 턴 종료마다 팀원을 reason=idle_state 로 정리한다.
+#   2026-11-14 oguardfix-4 가 그렇게 종료됐고 spawn-ack 가 런타임 소실로 안내해 3회 헛 재spawn 했다.
+#   팀원 호출(agent_id 있음)은 대상이 아니다. state 판독 실패는 경고 없이 통과한다.
+if [ -z "$MISSING" ]; then
+  _AID="$(_jq agent_id)"
+  _SID="$(_jq session_id)"
+  if [ -z "$_AID" ] && [[ "$_SID" =~ ^[0-9A-Za-z-]+$ ]]; then
+    _ST="$(head -c 64 "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${_SID}/state" 2>/dev/null | awk '{print $1; exit}')"
+    if [ "$_ST" = "IDLE" ]; then
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"⚠️ [SWEEP-IDLE-WARN] 메인 state 가 IDLE 인 채로 팀원을 spawn 합니다. IDLE 이면 턴이 끝날 때 Stop orphan sweep 이 이 팀원을 reason=idle_state 로 종료합니다. 메인 state 를 PLAN 이상으로 올린 뒤 spawn 하십시오(ok 파이프라인 진입 또는 state_transition). 이 경고는 차단이 아닙니다."}}'
+    fi
+  fi
+  exit 0
+fi
 
 # 관측: 무엇이 왜 막혔는지 남긴다 (사이클90 의 degraded 로그를 대체)
 _LOGD="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/logs"

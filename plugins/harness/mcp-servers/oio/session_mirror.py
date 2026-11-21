@@ -228,8 +228,9 @@ def mirror_targets(path: str) -> list:
     _base, uuid, tail = parsed
 
     try:
-        a = os.path.abspath(SESSION_ENV_BASE)
-        b = os.path.abspath(SESSION_ENV_HOME_BASE)
+        # [D-4 SM1 2026-11-13] realpath 로 비교한다 — 심링크로 같은 폴더인 두 base 를 다른 base 로 보던 결함(L-1566 계열)
+        a = os.path.realpath(SESSION_ENV_BASE)
+        b = os.path.realpath(SESSION_ENV_HOME_BASE)
     except Exception:
         return []
     if a == b:
@@ -243,8 +244,15 @@ def mirror_targets(path: str) -> list:
     out = []
     for base in (a, b):
         cand = os.path.join(base, uuid, tail)
-        if os.path.abspath(cand) != src:
-            out.append(cand)
+        # 원본 자신(실경로 같음·같은 파일)은 미러 대상이 아니다 — 자기 자신으로 갈아 끼우지 않는다
+        if os.path.realpath(cand) == os.path.realpath(src):
+            continue
+        try:
+            if os.path.exists(cand) and os.path.exists(src) and os.path.samefile(cand, src):
+                continue
+        except OSError:
+            pass
+        out.append(cand)
     return out
 
 
