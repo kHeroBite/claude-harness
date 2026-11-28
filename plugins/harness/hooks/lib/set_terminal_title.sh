@@ -12,6 +12,29 @@
 #       사용량 표기 캐시: ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/.weekly_remaining_cache (statusline.py가 갱신)
 # 사이드이펙트: 자기 pane 이 속한 tmux window 이름만 동일 텍스트로 변경됨 (의도된 동작)
 
+# 하위 프로젝트 접미 `.하위폴더` — statusline._sub_project_suffix·role_lib.sub_project_of 와 같은 규칙.
+# 저장소 루트(.git) 아래에서 자체 .claude/ 디렉터리를 가진 가장 가까운 폴더가 하위 프로젝트다. 루트 자신·표식 없음·이름 규칙 위반은 빈 출력(기존 동작 그대로).
+_title_sub_suffix() {
+  local d="${1%/}" r s nm
+  [ -n "$d" ] || return 0
+  r="$d"
+  while [ ! -e "$r/.git" ]; do
+    [ "$r" = "/" ] && return 0
+    r="${r%/*}"; [ -n "$r" ] || r="/"
+  done
+  [ "$r" = "$d" ] && return 0
+  s="$d"
+  while [ "$s" != "$r" ]; do
+    if [ -d "$s/.claude" ]; then
+      nm="${s##*/}"
+      case "$nm" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) return 0 ;; esac
+      printf '.%s' "$nm"
+      return 0
+    fi
+    s="${s%/*}"; [ -n "$s" ] || s="/"
+  done
+}
+
 # statusline.py get_origin_project_name 과 같은 판정 — 원본 checkout 이름(worktree 안에서도 같음), 실패 시 폴더 이름
 _title_origin_project() {
   local dir="$1" common base name=""
@@ -33,7 +56,7 @@ _title_origin_project() {
     esac
   fi
   [ -n "$name" ] || name=$(basename "$dir")
-  printf '%s' "$name"
+  printf '%s%s' "$name" "$(_title_sub_suffix "$dir")"
 }
 
 set_terminal_title() {

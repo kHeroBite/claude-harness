@@ -54,7 +54,8 @@ _pg_entry_archive() {
   declare -F pea_archive >/dev/null 2>&1 || return 0
   # D6 — 보관을 건너뛰면(R4 미완료 사이클 보호 등) ok_started 는 그 사이클 증거이므로 건드리지 않고 heartbeat·plan_entry_mark 만 갱신한다.
   if pea_archive "$UUID" phase_guard PLAN "$_stale"; then
-    pea_stamp "$UUID"
+    # [D-91] hook 입력 .cwd 를 넘겨 그 저장소의 HEAD 를 기록하게 한다(없으면 lib 가 $PWD 를 쓴다)
+    pea_stamp "$UUID" "$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)"
   else
     touch "${SESSION_DIR}/heartbeat" "$HOME/.claude/session-env/${UUID}/heartbeat"           "${SESSION_DIR}/plan_entry_mark" "$HOME/.claude/session-env/${UUID}/plan_entry_mark" 2>/dev/null || true
   fi

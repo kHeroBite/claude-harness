@@ -101,6 +101,28 @@ bash -c 'A="${HARNESS_AI_ROOT:-}"; H="${HARNESS_HOME:-$HOME/.harness}";
 > **원본이 없는 항목은 건너뛴다**: 설치 머신의 AI facade 에는 `.mcp.json`·`settings.local.json` 이 없을 수 있다(플러그인이 oio 를 제공). 이때 `SKIP_NOSRC` 로 보고된다.
 > **스킬 이중 표시**: 플러그인이 설치된 머신에서는 같은 스킬이 `harness:oplan` 과 `oplan` 두 이름으로 보일 수 있다. 플러그인 스킬과 프로젝트 `.claude/skills` 링크가 함께 읽히기 때문이며, 둘 다 같은 원본이므로 그대로 둔다.
 
+### 하네스 정본 전환 뒤 재연결 (harness_relink.py)
+
+하네스 정본이 `<하네스 홈>`(기본 `~/.harness`)으로 전환된 머신(전환 표식 `<하네스 홈>/state/cutover` 있음)에서는 위 표로 만든 링크 중 5종을 `<하네스 홈>` 고정 이름으로 다시 잇는다. 새로 ocopy 한 프로젝트도 같은 명령으로 맞춘다.
+
+| 종류 | 재연결 값 |
+|------|----------|
+| `CLAUDE.md`·`AGENTS.md` | `<하네스 홈>/CLAUDE.md` |
+| `.claude/skills` | `<하네스 홈>/skills` |
+| `.claude/settings.json` | `<하네스 홈>/project/settings.json` |
+| `.claude/commands` | `<하네스 홈>/commands` |
+
+```bash
+python3 -B <AI 루트>/.claude/scripts/harness_relink.py dry-run --projects-dir <프로젝트 루트>   # 바꿀 것·인계·미룬 수만 본다(쓰기 없음)
+python3 -B <AI 루트>/.claude/scripts/harness_relink.py apply   --projects-dir <프로젝트 루트> [--live]   # 스냅샷 뒤 재연결
+python3 -B <AI 루트>/.claude/scripts/harness_relink.py rollback [--live]   # 마지막 스냅샷대로 되돌림
+```
+
+- AI 원본을 가리키는 링크만 바꾸고, git 이 추적하는 링크는 바꾸지 않고 인계 목록(`<하네스 홈>/state/relink_handoff.json`, 항목 `path` = 링크 자체 경로)에 남긴다. 그 프로젝트 담당 세션이 커밋으로 바꾼다.
+- `.mcp.json`·`.claude/hooks`·`.claude/settings.local.json`·`~/.tmux.conf` 는 미룬 4종이라 수만 보고하고 바꾸지 않는다(위 표대로 AI 원본 링크를 유지한다).
+- 실홈 하네스·실제 프로젝트 루트에 쓰는 `apply`·`rollback` 은 `--live` 가 있어야 한다. 전환 표식이 없으면 `apply` 는 rc=3 으로 멈춘다.
+- 결과 측정은 `harness_canon_audit.py --links`(종류별 `AI_LINKS`·`HANDOFF_LINKS`, 미룬 종류 수, `applied_at`)로 한다.
+
 ---
 
 ## 실행 절차

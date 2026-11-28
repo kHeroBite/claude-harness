@@ -253,6 +253,7 @@ Deep 진입 시 **리더와 병렬로** 코드베이스를 탐색하여, 리더�
 Scout_요약:
   활성화: Deep 진입 시 (복잡도 중간 이상)
   에이전트: Explore 유형, Haiku/Sonnet 모델
+  F-IDLE-SPAWN: IDLE 계획 전용 경로(odeep·onormal·oconsult·oplan 단독)에서 Scout 를 SPAWN_REQUEST 로 맡길 때 name 은 역할명(scout-code·analyzer-risk·reviewer-plan 등)으로 준다. 리드의 spawn 이 이름 접두사 묶기를 통과해야 하기 때문이다.
   역할: scout-code/db/docs/deps, analyzer-impact/perf/risk, architect-alt/proto, planner-task, simulator-edge, reviewer-plan, verifier-exist
   제한: 읽기 전용, 최대 4에이전트, 파일당 10개
 ```

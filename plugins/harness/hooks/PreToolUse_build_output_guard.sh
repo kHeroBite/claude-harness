@@ -5,7 +5,9 @@
 # 시험용 env: BOG_DISABLE_FILE(스위치 경로 덮어쓰기), BOG_PY(python 실행 파일)
 trap 'exit 0' ERR
 CFG="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
-[ -e "${BOG_DISABLE_FILE:-$CFG/hooks/DISABLE_BUILD_OUTPUT_GUARD}" ] && exit 0
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_BUILD_OUTPUT_GUARD env:BOG_DISABLE_FILE:config 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${BOG_DISABLE_FILE:-$CFG/hooks/DISABLE_BUILD_OUTPUT_GUARD}"
+[ -e "$_HP_SW1" ] && exit 0
 INPUT="$(cat 2>/dev/null || true)"
 [ -n "$INPUT" ] || exit 0
 # 빠른 경로 1: 빌드 도구 키워드 또는 .sh 실행이 없으면 통과

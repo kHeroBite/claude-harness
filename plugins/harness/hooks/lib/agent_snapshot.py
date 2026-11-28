@@ -14,16 +14,20 @@
              (트랜스크립트 읽기 생략, 이벤트 입력 필드만 갱신, 이전 값 병합). 판독 실패도 lite.
   원자 쓰기: 같은 디렉토리 tmp → fsync(file) → 기존 파일 .prev 로 os.replace → os.replace → fsync(dir)
   오류     : 모든 예외는 무출력 rc=0, agent_state/.errors 에 1줄(최대 100줄)
+  유지보수 : 기록 성공 뒤 full 모드(메인·팀원)에서만 logs/upkeep_last·upkeep_kick mtime 이 AS_UPKEEP_SEC(600)초를
+             넘었을 때 session_upkeep.py 를 nice/ionice 분리 기동한다(kick_upkeep). 실패는 .errors 1줄.
 
 세션 격리: 쓰기는 오직 증명된 자기 pipeline_uuid 디렉토리 하위. session-env 전체 순회를 하지 않는다.
 시험 주입 env: AS_PROC_ROOT(기본 /proc), AS_START_PID(기본 getppid), AS_BOOT_ID_FILE, AS_PSI_FILE,
-              AS_LOADAVG_FILE, AS_NPROC, AS_FORCE_MODE(full|lite)
+              AS_LOADAVG_FILE, AS_NPROC, AS_FORCE_MODE(full|lite), AS_UPKEEP_SEC, AS_UPKEEP_SCRIPT
 """
 import calendar
 import fcntl
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 
@@ -36,6 +40,7 @@ TAIL_MAX = 131072
 DIRECTIVE_LINE_MAX = 2048
 DIRECTIVE_KEEP = 200
 ERR_KEEP = 100
+UPKEEP_SEC = 600
 LEAD_MARK = '<teammate-message teammate_id="team-lead"'
 
 
@@ -630,6 +635,51 @@ def snapshot_subagent(ident, inp, adir, now):
         atomic_write(path, dump(s))
 
 
+def kick_upkeep(ident, inp, sdir, adir, now):
+    """기록이 끝난 뒤 full 모드에서만 session_upkeep.py 를 분리 기동한다(기다리지 않는다).
+
+    스로틀: logs/upkeep_last(session_upkeep 가 갱신)·logs/upkeep_kick(이 함수가 기동 직전 갱신) 중
+    하나라도 mtime 이 AS_UPKEEP_SEC(기본 600, 최소 60)초 이내면 건너뛴다. 판정은 stat 2회뿐이다.
+    기동: nice -n 19 · ionice -c3(있을 때만) · start_new_session · 출력 버림. 스크립트가 없으면 아무것도 하지 않는다.
+    실패는 무출력이며 agent_state/.errors 1줄만 남긴다(도구 호출·스냅샷 기록에 영향 없음).
+    """
+    try:
+        try:
+            interval = int(os.environ.get("AS_UPKEEP_SEC") or UPKEEP_SEC)
+        except ValueError:
+            interval = UPKEEP_SEC
+        interval = max(interval, 60)
+        logs = os.path.join(sdir, "logs")
+        marker = os.path.join(logs, "upkeep_kick")
+        for p in (os.path.join(logs, "upkeep_last"), marker):
+            try:
+                if now - os.stat(p).st_mtime < interval:
+                    return
+            except OSError:
+                pass
+        script = os.environ.get("AS_UPKEEP_SCRIPT") or os.path.join(
+            os.environ.get("HOME") or os.path.expanduser("~"), ".claude/scripts/session_upkeep.py")
+        if not os.path.isfile(script):
+            return
+        os.makedirs(logs, exist_ok=True)
+        with open(marker, "a"):
+            pass
+        os.utime(marker, None)
+        cmd = []
+        for tool, args in (("nice", ["-n", "19"]), ("ionice", ["-c3"])):
+            exe = shutil.which(tool)
+            if exe:
+                cmd += [exe] + args
+        cmd += [sys.executable or "python3", "-B", script, "--uuid", ident["uuid"]]
+        cwd = inp.get("cwd")
+        if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd):
+            cmd += ["--cwd", cwd]
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True, start_new_session=True, cwd=sdir)
+    except Exception as e:
+        log_error(adir, "upkeep_kick %s: %s" % (type(e).__name__, e))
+
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -666,6 +716,8 @@ def main():
             snapshot_main(ident, inp, sdir, adir, mode, now)
         else:
             snapshot_subagent(ident, inp, adir, now)
+        if mode == "full" and ident["kind"] in ("main", "teammate"):
+            kick_upkeep(ident, inp, sdir, adir, now)
     except Exception as e:  # 무출력 rc=0 — hook 이 도구 흐름을 막지 않는다
         log_error(adir, "%s: %s" % (type(e).__name__, e))
     return 0

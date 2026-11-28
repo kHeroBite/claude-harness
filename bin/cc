@@ -1420,10 +1420,9 @@ _CAS_FILTER='grep -v -E "^\[claude-as\] (정보|profile=)"'
 # cc는 메뉴 + 인자 파싱 + cas 호출만 담당
 # Remote Control 은 자동 활성화하지 않는다(2026-11-03 사용자 요청 — 필요 없음). 세션 안에서 직접 켤 수는 있다.
 # --model: --continue 재개 시 대화 저장 당시 모델(예: 구버전 Opus)에 묶이지 않도록 매번 명시한다.
-#   사용자 설정(${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json 의 model, /model 로 저장)이 있으면 그 값, 없으면 "default"(계정 최신 기본 모델).
-#   별칭(default/opus/sonnet/haiku/fable)은 새 모델 출시 시 자동으로 최신 버전을 가리킨다.
-_MODEL_ARG=$(python3 -c 'import json,os;print(json.load(open(os.path.expanduser("'"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/"'settings.json"))).get("model") or "default")' 2>/dev/null || true)
-[ -z "$_MODEL_ARG" ] && _MODEL_ARG="default"
+#   2026-11-24 사용자 지시로 settings.json 의 model 값과 무관하게 항상 별칭 opus(최신 Opus)로 고정한다.
+#   별칭 opus 는 새 모델 출시 시 자동으로 최신 버전을 가리킨다(https://code.claude.com/docs/en/model-config).
+_MODEL_ARG=opus
 cd "$WORK_DIR"
 
 # 종료 자동 대화공유(_auto_osync): 이번 실행에서 바뀐 대화(jsonl)가 정확히 1개면 /osync 와 같은 경로로 상대 머신에 보낸다.
@@ -1516,6 +1515,14 @@ _adopt_fork() {
     fi
     return 0
 }
+
+# [B8] 명부(ledger) 기록용 롤·영역·에이전트명 — cas 가 실행기 start·end 줄에, 세션 시작 hook 이 세션 줄에 쓴다(값 형식 role[:area][#agent])
+_cc_lv="${ROLE_SET_VALUE:-}"
+export CAS_LEDGER_ROLE="${_cc_lv%%[:#]*}"
+_cc_la=""; [[ "$_cc_lv" == *:* ]] && { _cc_la="${_cc_lv#*:}"; _cc_la="${_cc_la%%#*}"; }
+export CAS_LEDGER_AREA="$_cc_la"
+_cc_lg=""; [[ "$_cc_lv" == *#* ]] && _cc_lg="${_cc_lv#*#}"
+export CAS_LEDGER_AGENT="$_cc_lg"
 
 _cc_rc=0
 cas "$SELECTED" "${SESSION_ARGS[@]}" --model "$_MODEL_ARG" "${_PEER_MCP_ARGS[@]}" --dangerously-skip-permissions 2> >(eval "$_CAS_FILTER" >&2) || _cc_rc=$?

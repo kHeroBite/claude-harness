@@ -11,7 +11,7 @@
 # 출력: 위반 시 {"decision":"block","reason":...}. PostToolUse 의 block 은 쓰기를 되돌리지 않고
 #       reason 을 도구 결과 옆에 붙여 에이전트에게 보여 준다(공식 hooks 문서 PostToolUse decision control).
 # 실패 안전: lint 성격이라 lib·jq 부재, 내부 오류는 모두 exit 0(fail-open)이다.
-#           fail-open 사유는 hooks/logs/ui_marker_lint.log 에 1줄씩 남긴다(마커 언급 입력에서만).
+#           fail-open 사유는 hooks/logs/ui_marker_lint.log(release 판 트리에서는 <하네스 홈>/logs)에 1줄씩 남긴다(마커 언급 입력에서만).
 # 한계: bash 명령의 경로가 변수($S/evidence/...)로만 적혀 있으면 경로를 알 수 없어 검사하지 않는다.
 #       최종 차단은 PreToolUse_done_gate.sh·ui_test_done_guard.sh 가 맡는다.
 
@@ -21,9 +21,16 @@ case "$INPUT" in
   *) exit 0 ;;
 esac
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || exit 0
-# fail-open 시 사유 1줄을 hooks/logs/ui_marker_lint.log 에 남긴다(로그 실패는 무시)
+# 로그 폴더: legacy 는 지금처럼 hooks/logs 리터럴, release(판 트리) 일 때만 해석 모듈 값(<하네스 홈>/logs).
+# 해석 모듈이 없거나 실패하면 리터럴을 그대로 쓴다(B3 상태 분리, ADR-092).
+_UML_LOGS="$HOOK_DIR/logs"
+_UML_M=
+if [ -f "$HOOK_DIR/lib/harness_paths.sh" ] && . "$HOOK_DIR/lib/harness_paths.sh" 2>/dev/null && hp_mode -v _UML_M 2>/dev/null && [ "$_UML_M" = release ]; then
+  hp_logs_dir -v _UML_LOGS 2>/dev/null || _UML_LOGS="$HOOK_DIR/logs"
+fi
+# fail-open 시 사유 1줄을 로그 폴더의 ui_marker_lint.log 에 남긴다(로그 실패는 무시)
 _fo() {
-  { mkdir -p "$HOOK_DIR/logs" && printf '%s FAIL_OPEN %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" >> "$HOOK_DIR/logs/ui_marker_lint.log"; } 2>/dev/null
+  { mkdir -p "$_UML_LOGS" && printf '%s FAIL_OPEN %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" >> "$_UML_LOGS/ui_marker_lint.log"; } 2>/dev/null
   exit 0
 }
 command -v jq >/dev/null 2>&1 || _fo "jq 없음"

@@ -54,7 +54,10 @@ set -u
 _HOOK_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _HOOK_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 [ -r "${_HOOK_DIR}/lib/session_id.sh" ] || _HOOK_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 
-for _sw in "${_HOOK_DIR}/DISABLE_BIND_CHECK" "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_BIND_CHECK"; do
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_BIND_CHECK "self:${_HOOK_DIR}" 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${_HOOK_DIR}/DISABLE_BIND_CHECK"
+_HP_SW2=; hp_switch_file -v _HP_SW2 DISABLE_BIND_CHECK home 2>/dev/null && [ -n "$_HP_SW2" ] || _HP_SW2="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_BIND_CHECK"
+for _sw in "$_HP_SW1" "$_HP_SW2"; do
   [ -f "$_sw" ] && exit 0
 done
 
@@ -142,7 +145,7 @@ cat <<EOF
 
   참고: spawn 실패 케이스는 full_task_team_guard.sh 가 별도로 담당합니다(역할 분담).
 
-  비상 시: touch ${_HOOK_DIR}/DISABLE_BIND_CHECK
+  비상 시: touch ${_HP_SW1}
 EOF
 
 exit 0

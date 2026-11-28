@@ -148,7 +148,9 @@
 _HOOK_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 
 # ── 0. 비상 스위치 (최우선) ────────────────────────────────────────────
-[[ -f "${_HOOK_DIR}/DISABLE_GOAL_AUTOSCRIPT_GUARD" ]] && exit 0
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_GOAL_AUTOSCRIPT_GUARD home 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${_HOOK_DIR}/DISABLE_GOAL_AUTOSCRIPT_GUARD"
+[[ -f "$_HP_SW1" ]] && exit 0
 
 _STATIC=0
 [[ "${GOAL_AS_STATIC_ONLY:-}" == "1" ]] && _STATIC=1

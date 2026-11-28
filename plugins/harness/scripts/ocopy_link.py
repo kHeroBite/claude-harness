@@ -178,7 +178,10 @@ def run(target, ai_root, dry_run):
                 continue
         emit("LINK_OK", dst, src)
 
-    locks = os.path.join(target, ".claude", "locks")
+    # [BP 2026-11-26] 잠금 폴더 이중 읽기 — 새 위치 .harness/locks 가 있으면 그것을 쓰고 옛 위치는 만들지 않는다
+    locks = os.path.join(target, ".harness", "locks")
+    if not os.path.isdir(locks):
+        locks = os.path.join(target, ".claude", "locks")
     if not os.path.isdir(locks):
         if os.path.lexists(locks):
             emit("SKIP_EXISTS", locks)

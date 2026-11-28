@@ -15,6 +15,44 @@ if [[ "$_WG_IN_RC" -ne 0 || -z "${INPUT//[[:space:]]/}" ]]; then
   echo "{\"decision\":\"block\",\"reason\":\"⏳ [WG-INPUT] write_guard 가 hook 입력을 끝까지 받지 못했습니다(rc=${_WG_IN_RC}, 빈 입력 또는 시간 초과) — 아직 거부가 아닙니다. 판정불가는 통과가 아니므로 이번 호출은 보류합니다. 같은 호출을 다시 하십시오.\"}"
   exit 2
 fi
+# [F-ISO-3 계보 조기 확정] 래퍼(time_budget)가 예산을 넘겨 먼저 끝나면 본문이 init 에 재부모화되어 아래 F-ISO-3 의 조상 argv 순회가
+#   끊긴다(늦은 본문의 거짓 차단 rc=2 — 팀원이 부모 세션 폴더에 쓸 때 재시도가 수렴하지 않던 원인). 본문이 시작한 직후(래퍼가 살아 있는 동안)
+#   자기 조상 argv 의 --parent-session-id 를 한 번 읽어 둔다.
+#   - 값은 이 프로세스가 /proc(커널 소유 argv·PPid)를 직접 읽어 정한다. 환경변수·인자·입력 JSON 으로 받지 않는다(항상 빈값으로 시작).
+#   - 종전 F-ISO-3 순회보다 엄격하다: argv 한 항목이 정확히 --parent-session-id 이고 바로 다음 항목이 UUID 일 때만 인정한다.
+#   - 입력에 session-env/ 경로가 있을 때만 읽는다(그 밖은 읽기 0). F-ISO-3 는 자기 순회가 실패했을 때만 이 값을 쓰며,
+#     대상 UUID 와 같아야 통과하는 판정은 그대로다(다른 세션 폴더 쓰기는 늦은 본문에서도 rc=2).
+_WG_LIN_EARLY=""
+_wg_lin_early() {  # fork 없이 /proc 를 읽는다(builtin mapfile·read) — 최대 12단계
+  local _p=$$ _i=0 _j _k _v
+  local -a _av
+  while [[ "$_p" =~ ^[0-9]+$ && "$_p" -gt 1 && $_i -lt 12 ]]; do
+    _av=(); mapfile -d '' -t _av 2>/dev/null < "/proc/${_p}/cmdline"
+    for ((_j = 0; _j + 1 < ${#_av[@]}; _j++)); do
+      if [[ "${_av[_j]}" == "--parent-session-id" && "${_av[_j+1]}" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+        _WG_LIN_EARLY="${_av[_j+1]}"
+        return 0
+      fi
+    done
+    _k=""; _v=""
+    while read -r _k _v; do [[ "$_k" == "PPid:" ]] && break; done 2>/dev/null < "/proc/${_p}/status"
+    [[ "$_k" == "PPid:" ]] || break
+    _p="$_v"; _i=$((_i + 1))
+  done
+  return 0
+}
+if [[ "$INPUT" == *session-env/* || "$INPUT" == *.harness/work/* ]]; then _wg_lin_early; fi
+# [F-HH-SW 하네스 정본 전환 C3 M1, ADR-092] 자기 비상 스위치 판독과 guard_promote 로그 위치를 해석 모듈(lib/harness_paths.sh)로 정한다.
+#   기준은 지금 리터럴과 같은 home(${HARNESS_HOME:-$HOME/.harness}/current/hooks)을 넘긴다. legacy 는 바이트 동치이고 release 만 <하네스 홈>/state/switches/ 를 본다.
+#   해석 모듈 source·판정이 실패하거나 빈 값이면 기존 리터럴로 폴백한다(사용자 비상 탈출구 보존). 이 호출 꼴은 fork 0 이다.
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null
+{ hp_mode -v _WG_HP_MODE 2>/dev/null && [[ -n "$_WG_HP_MODE" ]]; } || _WG_HP_MODE=legacy
+{ hp_switch_file -v _WG_SW_SAFECLICK_GUARD SAFECLICK_GUARD home 2>/dev/null && [[ -n "$_WG_SW_SAFECLICK_GUARD" ]]; } || _WG_SW_SAFECLICK_GUARD="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_SAFECLICK_GUARD"
+{ hp_switch_file -v _WG_SW_OTO_GUARD OTO_GUARD home 2>/dev/null && [[ -n "$_WG_SW_OTO_GUARD" ]]; } || _WG_SW_OTO_GUARD="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_OTO_GUARD"
+{ hp_switch_file -v _WG_SW_DESTROY_GUARD DESTROY_GUARD home 2>/dev/null && [[ -n "$_WG_SW_DESTROY_GUARD" ]]; } || _WG_SW_DESTROY_GUARD="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_DESTROY_GUARD"
+#   hooks 로그 폴더(차단 표식 recent_block·작성자 기록부 script_author 의 부모)는 legacy 에서 지금 리터럴 그대로이고 release 에서만 해석 모듈로 정한다
+#   — lib/script_recheck.sh(M6)의 _SR_LOGS 와 같은 식이다(legacy 바이트 동치).
+_WG_HLOGS="${HARNESS_HOME:-$HOME/.harness}/current/hooks/logs"; [[ "$_WG_HP_MODE" == release ]] && { { hp_logs_dir -v _WG_HLOGS 2>/dev/null && [[ -n "$_WG_HLOGS" ]]; } || _WG_HLOGS="${HARNESS_HOME:-$HOME/.harness}/current/hooks/logs"; }
 # [사이클205 D-9] 입력 JSON 1회 파싱 — 아래 여러 지점이 같은 필드를 필드마다 jq 로 다시 읽던 것(IDLE ls 1회 판정에 jq 25회)을
 #   변수로 재사용한다. 판정 의미는 바꾸지 않는다: 각 값은 종전 식과 같은 `A // B // empty` 대체 규칙으로 고르고(null·false → ""),
 #   뒤쪽 개행은 $(…) 와 같게 모두 지운다. 고른 값이 문자열·불리언·null 밖(숫자·객체·배열)이거나 NUL 을 품거나 jq 가 실패하면
@@ -352,7 +390,12 @@ _crud_triage_log() {  # $1=class $2=action $3=rc $4=recheck_rc — 자기(마커
 #       MISSING_CRUD_EVIDENCE 중 'crud_대상=false 선언이 AC 본문 요구 내용과 모순' 문구인 줄(그 밖의 사유면 차단).
 #     정보 코드 허용(_CRUD_ASKQ_INFO): 판정에 쓰이지 않는 진행 표시줄뿐이다.
 #     판단 근거로 쓴 실패 코드 줄은 crud_gate_override.log 6번째 칸에 남긴다.
-_CRUD_ASKQ_INFO=" SELF_SCAN_EXCLUDED DB_SCAN_BASE DB_SCAN_FULL DB_SCAN_BASELINE DB_SCAN_BASELINE_IGNORED DB_SCAN_SKIP_PREEXISTING DB_NAME_MENTION_DOC_EXCLUDED DELETED_CONFIRMED CHANGED_FILES_DERIVED CRUD_PATH_SKIP_PREEXISTING CRUD_PATH_SUSPECT_CLEARED START_TIME_UNTRUSTED CRUD_GATE_CACHE ITEM_CRUD_FALSE_COVER_OFF ITEM_CRUD_FALSE_PATH_COVERED INSPECTION_KIND_PATH_COVERED INSPECTION_ONLY_EXEMPT DB_NAME_MENTION_CODE_EXCLUDED CONTENT_OVERRIDE_FACT_DETAIL DB_SCAN_BINARY_SKIPPED "
+_CRUD_ASKQ_INFO=" SELF_SCAN_EXCLUDED DB_SCAN_BASE DB_SCAN_FULL DB_SCAN_BASELINE DB_SCAN_BASELINE_IGNORED DB_SCAN_SKIP_PREEXISTING DB_NAME_MENTION_DOC_EXCLUDED DELETED_CONFIRMED CHANGED_FILES_DERIVED CRUD_PATH_SKIP_PREEXISTING CRUD_PATH_SUSPECT_CLEARED START_TIME_UNTRUSTED CRUD_GATE_CACHE ITEM_CRUD_FALSE_COVER_OFF ITEM_CRUD_FALSE_PATH_COVERED INSPECTION_KIND_PATH_COVERED INSPECTION_ONLY_EXEMPT DB_NAME_MENTION_CODE_EXCLUDED CONTENT_OVERRIDE_FACT_DETAIL DB_SCAN_BINARY_SKIPPED SELF_SCAN_EXCLUDED_SHA REPO_DB_DEPENDENCY_FOUND REPO_DB_SCOPE_SUBPROJECT "
+#   [C6 D-55 2026-11-27] SELF_SCAN_EXCLUDED_SHA = 판정기 자기 파일(바이트 동일 사본) 스캔 제외 안내 줄(D-47) — SELF_SCAN_EXCLUDED 와 같은 성격.
+#     REPO_DB_DEPENDENCY_FOUND = 경로 의심 + 변경 범위 DB 접촉 0 일 때 저장소 DB 의존 실측이 흔적을 찾았다는 상세 줄(D-43). 판정은 뒤따르는
+#     CONTENT_OVERRIDE_FACT_BLOCKED(path_and_content) 가 지며, D-43 이전에도 같은 경우는 그 줄 + 상세 줄만 나왔다(승인 채널 동작 불변).
+#     REPO_DB_SCOPE_SUBPROJECT = 실측 범위가 하위 프로젝트라는 범위 안내 줄(D-52) — 판정은 바로 앞 ZERO/FOUND 줄과 그 뒤 줄이 진다.
+#     면제를 직접 지는 REPO_DB_DEPENDENCY_ZERO·CRUD_WAIVER_APPLIED 는 정보로 넣지 않는다(대응 시험 BLOCK 표 — 승인 무효 유지).
 #   [c196 oi-fix-2] ITEM_CRUD_FALSE_COVER_OFF = P2(item_crud:false 대칭 면제) 미적용 안내 줄. 판정은 뒤따르는
 #   종전 CRUD_DECLARATION_OVERRIDDEN 줄이 그대로 지므로 정보 코드다(누락 시 첫 줄 break 로 승인 채널 전면 차단).
 #   [c197 odev-5 AC-J3] ITEM_CRUD_FALSE_PATH_COVERED·INSPECTION_KIND_PATH_COVERED·INSPECTION_ONLY_EXEMPT 는
@@ -434,6 +477,7 @@ if [[ -n "$_GP_K" ]]; then
   _GP_TI="${_CRUD_TI:-$(echo "$INPUT" | jq -c '.tool_input // {}' 2>/dev/null || echo "")}"
   _GPS_T0=$EPOCHREALTIME
   _GPS_H="${HARNESS_HOME:-$HOME/.harness}/current/hooks"; _GPS_REG="$_GPS_H/lib/guard_promote.json"; _GPS_LOG="$_GPS_H/logs"
+  [[ "${_WG_HP_MODE:-legacy}" == release ]] && { hp_logs_dir -v _GPS_LOG guard_promote 2>/dev/null || _GPS_LOG="$_GPS_H/logs"; }   # [F-HH-SW] release 만
   _GPS_HR=""; _GPS_SKIP=0; _GPS_DRIFT=""; _GPS_BOOTED=0; _GPS_HASGATE=0; _GPS_LOCKED=0; _GPS_JRNL=0; _GPS_REGOK=0
   _GPS_ROWS=""; _GPS_GATEPIN=""; _GPS_SELFPIN=""
   _gps_hr() { [[ -n "$_GPS_HR" ]] || _GPS_HR=$(realpath -m -- "$_GPS_H" 2>/dev/null); return 0; }
@@ -502,7 +546,7 @@ if [[ -n "$_GP_K" ]]; then
     local _GPS_H="$_GPS_H" _GPS_LOG="$_GPS_LOG" _rr _rs0
     if [[ -L "$_GPS_REG" || -L "$_GPS_H/lib" ]]; then
       _rr=$(realpath -e -- "$_GPS_REG" 2>/dev/null); _rs0=$(realpath -e -- "${BASH_SOURCE[0]}" 2>/dev/null)
-      if [[ -n "$_rr" && -n "$_rs0" && "$_rr" == "${_rs0%/*}/lib/guard_promote.json" ]]; then _GPS_H="${_rs0%/*}"; _GPS_LOG="$_GPS_H/logs"; fi
+      if [[ -n "$_rr" && -n "$_rs0" && "$_rr" == "${_rs0%/*}/lib/guard_promote.json" ]]; then _GPS_H="${_rs0%/*}"; _GPS_LOG="$_GPS_H/logs"; [[ "${_WG_HP_MODE:-legacy}" == release ]] && { hp_logs_dir -v _GPS_LOG guard_promote 2>/dev/null || _GPS_LOG="$_GPS_H/logs"; }; fi
     fi
     # 등록부는 fork 없이 1회 읽는다(read -d '' 는 EOF 에서 1 을 돌려주므로 결과는 버린다 — 부재면 빈 값)
     { IFS= read -r -d '' _reg <"$_GPS_REG"; } 2>/dev/null
@@ -735,7 +779,7 @@ if [[ -n "$_GP_K" ]]; then
       # [unblock3] 사용자 결정 2026-10-27 "자동 원복까지 해제" — 모듈 오류(rc∉{0,2}) fail-closed 를 풀었다. 통과(fail-open)하고 뒤 가드는 그대로 돈다.
       _gps_wsid=""
       [[ "$INPUT" =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && _gps_wsid="${BASH_REMATCH[1]}"
-      if [[ "$_GP_K" == "shell" && -n "$_gps_wsid" && -f "${SR_MARK_DIR:-${HARNESS_HOME:-$HOME/.harness}/current/hooks/logs/recent_block}/${_gps_wsid//[^A-Za-z0-9_-]/_}" ]]; then
+      if [[ "$_GP_K" == "shell" && -n "$_gps_wsid" && -f "${SR_MARK_DIR:-${_SR_LOGS:-${_WG_HLOGS:-${HARNESS_HOME:-$HOME/.harness}/current/hooks/logs}}/recent_block}/${_gps_wsid//[^A-Za-z0-9_-]/_}" ]]; then
         source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/script_recheck.sh" 2>/dev/null || true
       fi
       if [[ "$_GP_K" == "shell" && -n "$_gps_wsid" ]] && declare -F sr_recheck >/dev/null 2>&1; then
@@ -987,7 +1031,7 @@ case "$TOOL_NAME" in
     fi ;;
 esac
 if [[ -n "$_LKG_ON" ]] && command -v python3 >/dev/null 2>&1; then
-  _LKG_RES=$(printf '%s' "$INPUT" | WGS_SELF="$(realpath -m -- "${BASH_SOURCE[0]}" 2>/dev/null)" timeout 5 python3 -c '
+  _LKG_RES=$(printf '%s' "$INPUT" | WGS_SR_LOGS="${_WG_HLOGS:-}" WGS_SELF="$(realpath -m -- "${BASH_SOURCE[0]}" 2>/dev/null)" timeout 5 python3 -c '
 import glob,json,os,re,shlex,sys
 LKG=os.path.realpath(os.path.expanduser(os.environ.get("WGL_LKG_DIR") or "~/.local/state/hook_lkg"))
 ROOTS=set()
@@ -1003,6 +1047,8 @@ SRRE=re.compile(r"(^|/)(recent_block|script_author)(/|$)")
 SRD=set()
 for x in ROOTS:
     for n in ("recent_block","script_author"): SRD.add((x+"/logs/"+n).lower())
+for n in ("recent_block","script_author"):
+    if os.environ.get("WGS_SR_LOGS",""): SRD.add((os.path.realpath(os.environ["WGS_SR_LOGS"])+"/"+n).lower())
 def sr(p):
     if not isinstance(p,str) or not p: return False
     if SRRE.search(p.lower()) or SRRE.search(rp(p).lower()):
@@ -1245,6 +1291,8 @@ fi
 #          SessionStart hook 뿐이다. 쓰면 사용자 몰래 정지·알림이 꺼진다. 에이전트의 삭제(on 방향)도 막는다. 읽기는 file_read 허용. ADR-068)
 #       ⑧ session-env/*/deploy_test_waiver (배포 시험 게이트 사용자 면제 표식 — 기록 주체는 UserPromptSubmit hook(사용자 입력 /odtgwaiver <사유>)뿐이다.
 #          쓰면 배포·QA 시험 없이 DONE 된다. 쓰기·삭제·이동·셸 언급을 막고 읽기는 file_read 허용. session_state key 는 done_gate 가 막는다. ADR-074)
+#       ⑨ session-env/*/idle_spawn_slash (IDLE 메인 Agent spawn 가드의 사용자 슬래시 표식 — 기록 주체는 UserPromptSubmit hook(사용자 입력 /oqa·/osonnet 등 팀원 위임 슬래시)뿐이다.
+#          쓰면 IDLE 에서 팀원을 띄울 수 있다. 쓰기·삭제·이동·셸 언급을 막고 읽기는 file_read 허용. F-IDLE-SPAWN, conv_179553328059)
 # 판정: 문자열 경로와 realpath 양쪽, 대소문자 무시 — projects 는 drvfs(.wsl-home/claude-projects) 심볼릭 링크다.
 # 동작: 쓰기뿐 아니라 삭제·이동·이름변경·복사 덮어쓰기·심볼릭 링크·디렉터리 조작까지 차단. 읽기는 비대상.
 #   projects/*/memory/*.md 는 .jsonl 이 아니므로 비대상. hook 자신(기준선 보관)은 도구 호출이 아니라 해당 없음.
@@ -1290,7 +1338,7 @@ _askq_prot() {  # $1=경로 $2=1 이면 디렉터리 조작(하위에 보호 대
     [[ -n "$_x" ]] || continue
     _l="${_x,,}"; _l="${_l%/}"
     case "$_l" in
-      */session-env/*/logs/askq_approval_consumed.log|*/session-env/*/baseline_untracked|*/session-env/*/baseline_untracked/*|*/session-env/*/plan_entry_mark|*/session-env/*/weekly_gate_off|*/session-env/*/weekly_gate_levels|*/session-env/*/deploy_test_waiver) return 0 ;;
+      */session-env/*/logs/askq_approval_consumed.log|*/session-env/*/baseline_untracked|*/session-env/*/baseline_untracked/*|*/session-env/*/plan_entry_mark|*/session-env/*/weekly_gate_off|*/session-env/*/weekly_gate_levels|*/session-env/*/deploy_test_waiver|*/session-env/*/idle_spawn_slash) return 0 ;;
       */session-env/*/pipeline_start_time) _askq_start_locked "${_x%/*}" && return 0 ;;
       */session-env/*/evidence/ok_started) _askq_start_locked "${_x%/*/*}" 1 && return 0 ;;
     esac
@@ -1314,8 +1362,8 @@ _askq_prot() {  # $1=경로 $2=1 이면 디렉터리 조작(하위에 보호 대
       fi
     done <<<"$_ASKQ_ROOTS"
     if [[ "$2" == "1" && -d "$_x" ]]; then
-      [[ -e "$_x/logs/askq_approval_consumed.log" || -d "$_x/baseline_untracked" || -e "$_x/weekly_gate_off" || -e "$_x/weekly_gate_levels" || -e "$_x/deploy_test_waiver" || "$_l" == */session-env/*/logs ]] && return 0
-      for _g in "$_x"/*/logs/askq_approval_consumed.log "$_x"/*/baseline_untracked "$_x"/*/weekly_gate_off "$_x"/*/weekly_gate_levels "$_x"/*/deploy_test_waiver; do
+      [[ -e "$_x/logs/askq_approval_consumed.log" || -d "$_x/baseline_untracked" || -e "$_x/weekly_gate_off" || -e "$_x/weekly_gate_levels" || -e "$_x/deploy_test_waiver" || -e "$_x/idle_spawn_slash" || "$_l" == */session-env/*/logs ]] && return 0
+      for _g in "$_x"/*/logs/askq_approval_consumed.log "$_x"/*/baseline_untracked "$_x"/*/weekly_gate_off "$_x"/*/weekly_gate_levels "$_x"/*/deploy_test_waiver "$_x"/*/idle_spawn_slash; do
         [[ -e "$_g" ]] && return 0
       done
     fi
@@ -2099,6 +2147,8 @@ _wg_a_path() {  # $1=경로 단어 → 정규화 절대경로를 _WG_AP 에(알 
 }
 _wg_a_wok() {  # $1=쓰기 대상 → 분기 A 허용 영역이면 0
   _wg_a_path "$1" || return 1
+  # [C5 B8 F-HH-SD] 실경로가 session-env 링크 실체 하위면 session-env 꼴로 판정한다
+  if declare -F _wg_sd_canon >/dev/null 2>&1 && _wg_sd_canon "$_WG_AP"; then _WG_AP="$_WG_SD_CANON"; fi
   case "$_WG_AP" in /dev/null|/dev/stdout|/dev/stderr) return 0 ;; esac
   case "$_WG_AP" in
     */.claude/hooks|*/.claude/hooks/*|*/.claude/skills|*/.claude/skills/*|*/.claude/settings.json|*/.claude/settings.local.json) return 1 ;;
@@ -2368,7 +2418,7 @@ if [[ -n "$_ASKQ_K" ]]; then
   _ASKQ_TIL="${_ASKQ_TI,,}"
   _ASKQ_HIT=""
   if [[ "$_ASKQ_K" == "shell" ]]; then
-    if [[ "$_ASKQ_TIL" == *askq_approval_consumed* || "$_ASKQ_TIL" == *baseline_untracked* || "$_ASKQ_TIL" == *weekly_gate_off* || "$_ASKQ_TIL" == *weekly_gate_levels* || "$_ASKQ_TIL" == *deploy_test_waiver* || \
+    if [[ "$_ASKQ_TIL" == *askq_approval_consumed* || "$_ASKQ_TIL" == *baseline_untracked* || "$_ASKQ_TIL" == *weekly_gate_off* || "$_ASKQ_TIL" == *weekly_gate_levels* || "$_ASKQ_TIL" == *deploy_test_waiver* || "$_ASKQ_TIL" == *idle_spawn_slash* || \
           "$_ASKQ_TIL" == *pipeline_start_time* || "$_ASKQ_TIL" == *ok_started* || "$_ASKQ_TIL" == *evidence* || "$_ASKQ_TIL" == *plan_entry_mark* || \
           "$_ASKQ_TIL" == *projects* ]]; then
       _ASKQ_CMD=$(jq -r '[.command,.cmd] | map(select(type=="string"))[0] // empty' <<<"$_ASKQ_TI" 2>/dev/null || echo "")
@@ -2401,6 +2451,9 @@ if [[ -n "$_ASKQ_K" ]]; then
         _ASKQ_HIT="셸 명령에 weekly_gate_levels(세션 주간 한도 임계값 표식) 언급"
       elif [[ "$_ASKQ_CL" == *deploy_test_waiver* ]]; then
         _ASKQ_HIT="셸 명령에 deploy_test_waiver(배포 시험 게이트 사용자 면제 표식) 언급"
+      # 같은 글자인 lib 스크립트 경로는 표식이 아니다 — 그 경로 토큰만 자리표시로 바꾼 뒤 판정한다(표식 이름이 남으면 그대로 차단)
+      elif [[ "${_ASKQ_CL//hooks\/lib\/idle_spawn_slash.sh/_LIBSCRIPT_}" == *idle_spawn_slash* ]]; then
+        _ASKQ_HIT="셸 명령에 idle_spawn_slash(IDLE 팀원 위임 사용자 슬래시 표식) 언급"
       elif [[ -z "$_ASKQ_RO" && "$_ASKQ_CL" == *plan_entry_mark* ]]; then
         _ASKQ_HIT="셸 명령에 plan_entry_mark 언급(엄격 읽기 전용 아님)"
       # 트랜스크립트: 'projects' 와 'jsonl' 이 텍스트 어디에든 함께 있으면 차단(떨어져 있어도 — os.path.join 분할 우회 실측, odev-1 T40/T40b).
@@ -2424,7 +2477,7 @@ if [[ -n "$_ASKQ_K" ]]; then
         _ASKQ_HIT="evidence/ 디렉터리 삭제·이동(ok_started 소실)"
       fi
     fi
-  elif [[ "$_ASKQ_K" == "dir" || "$_ASKQ_TIL" == *askq_approval_consumed* || "$_ASKQ_TIL" == *baseline_untracked* || "$_ASKQ_TIL" == *weekly_gate_off* || "$_ASKQ_TIL" == *weekly_gate_levels* || "$_ASKQ_TIL" == *deploy_test_waiver* || "$_ASKQ_TIL" == *.jsonl* || "$_ASKQ_TIL" == *pipeline_start_time* || "$_ASKQ_TIL" == *ok_started* || "$_ASKQ_TIL" == *plan_entry_mark* ]]; then
+  elif [[ "$_ASKQ_K" == "dir" || "$_ASKQ_TIL" == *askq_approval_consumed* || "$_ASKQ_TIL" == *baseline_untracked* || "$_ASKQ_TIL" == *weekly_gate_off* || "$_ASKQ_TIL" == *weekly_gate_levels* || "$_ASKQ_TIL" == *deploy_test_waiver* || "$_ASKQ_TIL" == *idle_spawn_slash* || "$_ASKQ_TIL" == *.jsonl* || "$_ASKQ_TIL" == *pipeline_start_time* || "$_ASKQ_TIL" == *ok_started* || "$_ASKQ_TIL" == *plan_entry_mark* ]]; then
     _askq_flag=0; [[ "$_ASKQ_K" == "dir" ]] && _askq_flag=1
     _askq_base=$(jq -r '[.source,.src,.path,.file_path,.filepath] | map(select(type=="string" and . != ""))[0] // empty' <<<"$_ASKQ_TI" 2>/dev/null)
     _askq_list=$(jq -r '[.path,.file_path,.filepath,.source,.src,.destination,.dest,.dst,.target,.to,.new_name,.name,.new_path,.link_path,.link] | map(select(type=="string" and . != ""))[]' <<<"$_ASKQ_TI" 2>/dev/null)
@@ -2443,7 +2496,737 @@ if [[ -n "$_ASKQ_K" ]]; then
     # [사이클182 항목1] 차단 표식 — 이후 1800초 안에 작성·실행하는 스크립트 본문을 재판정한다(lib/script_recheck.sh)
     declare -F sr_mark_block >/dev/null 2>&1 || source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/script_recheck.sh" 2>/dev/null || true
     declare -F sr_mark_block >/dev/null 2>&1 && sr_mark_block "F-ASKQ-PROT" "$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)" >/dev/null 2>&1
-    echo "{\"decision\":\"block\",\"reason\":\"🚫 [F-ASKQ-PROT] CRUD 판정 근거(트랜스크립트 *.jsonl · 화면 승인 소비 기록 logs/askq_approval_consumed.log · baseline_untracked/ · plan_entry_mark · 세션 주간 한도 off 표식 weekly_gate_off · 임계값 표식 weekly_gate_levels · 배포 시험 면제 표식 deploy_test_waiver · 파이프라인 진행 중 pipeline_start_time·evidence/ok_started)는 에이전트(메인·팀 공통)가 쓰거나 지우거나 옮길 수 없습니다(${TOOL_NAME}: ${_ASKQ_HIT_J}). pipeline_start_time·ok_started 는 state=IDLE 또는 PLAN+classification=OK(ok 진입 구간)에서만 기록할 수 있습니다(ok_started 와 evidence/ 정리는 FINISH 도 허용). 셸 명령은 엄격 읽기 전용 명령(grep·cat·head·tail·wc·ls·stat·find·sort·uniq·cut·date·test·echo·printf·cd·git 조회·xargs 읽기 등만으로 된 단순 명령·파이프, 리다이렉트·명령치환 없음, 큰따옴표 안 역슬래시는 달러·백틱·큰따옴표·역슬래시를 뺀 글자 이스케이프만 허용 — 정규식은 작은따옴표 권장)일 때만 pipeline_start_time·ok_started·evidence·트랜스크립트 언급이 허용되고, askq_approval_consumed·baseline_untracked·weekly_gate_off·deploy_test_waiver 는 언급만으로 차단됩니다(세션 off 표식은 사용자가 /oweeksession on|off 로, 배포 시험 면제 표식은 사용자가 /odtgwaiver <사유> 로만 바꾼다). 그 밖의 읽기는 mcp__oio__file_read · mcp__oio__list_dir · Grep 도구를 쓰십시오.\"}"
+    echo "{\"decision\":\"block\",\"reason\":\"🚫 [F-ASKQ-PROT] CRUD 판정 근거(트랜스크립트 *.jsonl · 화면 승인 소비 기록 logs/askq_approval_consumed.log · baseline_untracked/ · plan_entry_mark · 세션 주간 한도 off 표식 weekly_gate_off · 임계값 표식 weekly_gate_levels · 배포 시험 면제 표식 deploy_test_waiver · IDLE 팀원 위임 슬래시 표식 idle_spawn_slash · 파이프라인 진행 중 pipeline_start_time·evidence/ok_started)는 에이전트(메인·팀 공통)가 쓰거나 지우거나 옮길 수 없습니다(${TOOL_NAME}: ${_ASKQ_HIT_J}). pipeline_start_time·ok_started 는 state=IDLE 또는 PLAN+classification=OK(ok 진입 구간)에서만 기록할 수 있습니다(ok_started 와 evidence/ 정리는 FINISH 도 허용). 셸 명령은 엄격 읽기 전용 명령(grep·cat·head·tail·wc·ls·stat·find·sort·uniq·cut·date·test·echo·printf·cd·git 조회·xargs 읽기 등만으로 된 단순 명령·파이프, 리다이렉트·명령치환 없음, 큰따옴표 안 역슬래시는 달러·백틱·큰따옴표·역슬래시를 뺀 글자 이스케이프만 허용 — 정규식은 작은따옴표 권장)일 때만 pipeline_start_time·ok_started·evidence·트랜스크립트 언급이 허용되고, askq_approval_consumed·baseline_untracked·weekly_gate_off·deploy_test_waiver·idle_spawn_slash 는 언급만으로 차단됩니다(세션 off 표식은 사용자가 /oweeksession on|off 로, 배포 시험 면제 표식은 사용자가 /odtgwaiver <사유> 로만 바꾼다). 그 밖의 읽기는 mcp__oio__file_read · mcp__oio__list_dir · Grep 도구를 쓰십시오.\"}"
+    exit 2
+  fi
+fi
+
+# ── F-HH-PROT (하네스 정본 전환 C3 M1, ADR-092): 하네스 홈 코드 영역·스위치·배포 일회 면제 표식·work 세션 경로 보호 — 메인·팀 공통 ──
+# 대상:
+#   ① 코드 영역. 하네스 홈($HOME/.harness 와 포인터 ~/.config/claude-harness/harness_home 이 가리키는 곳, 각 실경로 포함) 바로 아래
+#      releases·active·current·hooks·lib·scripts·config·agents·bin·mcp-servers·plugins. 파일 도구의 쓰기·삭제·이동·이름변경·링크·복사 대상과
+#      하네스 홈 자체·그 조상의 dir_delete·dir_move·dir_rename 을 막는다. 셸은 이 경로(또는 하네스 홈 자체) 언급이 있으면
+#      엄격 읽기 전용 명령(_askq_ro_cmd)이거나 신뢰 위치의 배포기 단일 실행(_hh_deployer_cmd)일 때만 통과한다.
+#   ② 스위치. */state/switches 와 그 아래. 사용자만 만든다. 파일 도구는 쓰기 계열 전부 차단, 셸은 언급 시 엄격 읽기 전용만 통과.
+#   ③ 배포 일회 면제 표식. */state/deploy/waiver.json. 기록 주체는 UserPromptSubmit hook(사용자 입력 /odeploywaiver <사유>)뿐이다.
+#      파일 도구 쓰기·삭제·이동과 셸 언급(deploy/waiver.json)을 막는다. 읽기는 mcp__oio__file_read 로 한다.
+#   ③-2 CRUD 판정 사용자 면제 표식(D-52). */state/crud_waiver 와 그 아래. 기록 주체는 UserPromptSubmit hook(사용자 입력 /ocrudwaiver <사유>)뿐이다.
+#      파일 도구 쓰기·삭제·이동·폴더 조작과 셸 언급(state/crud_waiver)을 막는다. 읽기는 mcp__oio__file_read·list_dir 로 한다.
+#   ④ work 세션 경로. <하네스 홈>/work/<실행기 ID>/env/<UUID>/ 는 session-env/<UUID> 의 실경로다(전환 뒤).
+#      UUID 가 자기 세션(PIPELINE_UUID·hook session_id·조상 argv --parent-session-id)이 아니면 막는다(F-ISO 계보, 팀원 조기 허용보다 먼저).
+#      자기 세션이라도 session-env 문자열로 판정하는 가드들의 보호 이름(메타 파일·goal.json·검수조건·승인 마커·F-ASKQ-PROT 보호 이름)은 막고
+#      session-env 경로로 쓰게 한다. 그 밖의 자기 세션 work 경로는 아래 .claude 허용 자리(_hh_work_self)에서 session-env 와 같게 연다.
+# 판정: 문자열 경로와 realpath -m 양쪽. 대소문자 그대로(ext4).
+# 잔존 한계(정직 고지): 셸은 문자열 판정이라 변수 간접화(H=~/.harness; cp x $H/hooks)·따옴표 쪼개기("$HOME"/.harness)는 막지 못한다.
+#   F-ASKQ-PROT 와 같은 등급이다. 배포기 신뢰 위치는 AI 원본 저장소(hp_ai_root)의 두 파일과 하네스 홈 releases 아래뿐이다.
+# [C5 D-17·D-23] 셸의 코드 영역 언급 판정은 데이터 구간(커밋 메시지·데이터 heredoc·쓰기 대상이 검증된 python heredoc)을 지운 나머지로 한다(_hh_cmd_data_only).
+_HH_ROOTS=""
+_hh_roots_init() {
+  [[ -n "$_HH_ROOTS" ]] && return 0
+  local _rr _ptr=""
+  _HH_ROOTS="$HOME/.harness"$'\n'
+  _rr=$(realpath -m -- "$HOME/.harness" 2>/dev/null) && [[ -n "$_rr" && "$_rr" != "$HOME/.harness" ]] && _HH_ROOTS+="$_rr"$'\n'
+  if [[ -f "$HOME/.config/claude-harness/harness_home" ]]; then
+    { IFS= read -r _ptr < "$HOME/.config/claude-harness/harness_home"; } 2>/dev/null
+    _ptr="${_ptr%/}"
+    if [[ "$_ptr" == /?* && "$_ptr" != "$HOME" ]]; then
+      _HH_ROOTS+="$_ptr"$'\n'
+      _rr=$(realpath -m -- "$_ptr" 2>/dev/null) && [[ -n "$_rr" && "$_rr" != "$_ptr" ]] && _HH_ROOTS+="$_rr"$'\n'
+    fi
+  fi
+  return 0
+}
+_HH_WHY=""
+_hh_self_uuid() {  # $1=대상 UUID → 자기 세션이면 0
+  local _u="$1" _s
+  [[ "$_u" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+  [[ -n "${PIPELINE_UUID:-}" && "$_u" == "$PIPELINE_UUID" ]] && return 0
+  _s="${_WG_SID:-}"
+  [[ -n "$_s" ]] || _s=$(jq -r '.session_id // empty' <<<"$INPUT" 2>/dev/null)
+  [[ -n "$_s" && "$_u" == "$_s" ]] && return 0
+  [[ -z "${_WG_LIN_EARLY:-}" ]] && _wg_lin_early
+  [[ -n "${_WG_LIN_EARLY:-}" && "$_u" == "$_WG_LIN_EARLY" ]] && return 0
+  return 1
+}
+_hh_work_rest_prot() {  # $1=env/<UUID> 아래 상대 경로 $2=1 이면 디렉터리 조작 → 보호 이름이면 0
+  case "$1" in
+    state|classification|team_name|status|entry_tier|auto|goal.json|plans/acceptance_criteria.json|plans/ac_edit_approval.json|\
+plan_entry_mark|pipeline_start_time|weekly_gate_off|weekly_gate_levels|deploy_test_waiver|idle_spawn_slash|\
+baseline_untracked|baseline_untracked/*|logs/askq_approval_consumed.log|evidence/ok_started) return 0 ;;
+  esac
+  if [[ "$2" == "1" ]]; then
+    case "$1" in ""|plans|evidence|logs) return 0 ;; esac
+  fi
+  return 1
+}
+_hh_path_hit() {  # $1=경로 $2=1 이면 디렉터리 조작 → 보호 대상이면 0(_HH_WHY 에 사유)
+  local _x _r _rel _seg _u _rest
+  [[ -n "$1" ]] || return 1
+  _hh_roots_init
+  for _x in "$1" "$(realpath -m -- "$1" 2>/dev/null)"; do
+    [[ -n "$_x" ]] || continue
+    [[ "$_x" == "/" ]] || _x="${_x%/}"
+    case "$_x" in
+      */state/deploy/waiver.json) _HH_WHY="배포 일회 면제 표식 ${_x}"; return 0 ;;
+      */state/crud_waiver|*/state/crud_waiver/*) _HH_WHY="CRUD 판정 사용자 면제 표식 ${_x}"; return 0 ;;
+      */state/switches|*/state/switches/*) _HH_WHY="하네스 스위치 ${_x}"; return 0 ;;
+      */.harness_root) _HH_WHY="판 트리 표식(release 모드 판정 입력) ${_x}"; return 0 ;;
+      */.config/claude-harness/harness_home|*/.config/claude-harness/ai_root) _HH_WHY="하네스 위치 포인터 ${_x}"; return 0 ;;
+      */state/ai_root) _HH_WHY="AI 원본 포인터 ${_x}"; return 0 ;;
+      */state/lkg|*/state/lkg/*) _HH_WHY="LKG 사본·메타 ${_x}"; return 0 ;;
+    esac
+    if [[ "$2" == "1" ]]; then
+      if [[ -e "$_x/state/deploy/waiver.json" || -d "$_x/state/crud_waiver" || -d "$_x/state/switches" || -e "$_x/state/ai_root" || -d "$_x/state/lkg" ]] || \
+         [[ "$_x" == */state && ( -e "$_x/deploy/waiver.json" || -d "$_x/crud_waiver" || -d "$_x/switches" || -e "$_x/ai_root" || -d "$_x/lkg" ) ]] || \
+         [[ "$_x" == */state/deploy && -e "$_x/waiver.json" ]] || \
+         [[ "$_x" == */.config/claude-harness || -e "$_x/claude-harness/harness_home" || -e "$_x/claude-harness/ai_root" ]]; then
+        _HH_WHY="보호 표식·포인터를 품은 폴더 ${_x}"; return 0
+      fi
+    fi
+    while IFS= read -r _r; do
+      [[ -n "$_r" ]] || continue
+      if [[ "$_x" == "$_r" ]]; then
+        [[ "$2" == "1" ]] && { _HH_WHY="하네스 홈 폴더 자체 조작 ${_x}"; return 0; }
+        continue
+      fi
+      if [[ "$2" == "1" && "$_r" == "$_x"/* ]]; then _HH_WHY="하네스 홈을 품은 폴더 조작 ${_x}"; return 0; fi
+      [[ "$_x" == "$_r"/* ]] || continue
+      _rel="${_x#"$_r"/}"; _seg="${_rel%%/*}"
+      case "$_seg" in
+        releases|active|current|hooks|lib|scripts|config|agents|bin|mcp-servers|plugins)
+          _HH_WHY="하네스 코드 영역 ${_x}"; return 0 ;;
+        work)
+          if [[ "$_rel" =~ ^work/[^/]+/env/([^/]+)(/(.*))?$ ]]; then
+            _u="${BASH_REMATCH[1]}"; _rest="${BASH_REMATCH[3]}"
+            if ! _hh_self_uuid "$_u"; then _HH_WHY="타 세션 work 세션 경로(대상 UUID ${_u}) ${_x}"; return 0; fi
+            # [C5 B8 F-HH-SD] session-env/<UUID> 링크를 거친 파일 쓰기(디렉터리 조작 아님)는 session-env 문자열 가드가 같은 이름을 판정하므로 여기서 막지 않는다
+            if _hh_work_rest_prot "$_rest" "$2" && ! { [[ "$2" != "1" ]] && { _wg_sd_via_link "$1" "$_x" || _wg_sd_vl_has "$_x"; }; }; then _HH_WHY="work 세션 경로의 보호 이름 ${_x} — session-env 경로로 쓰십시오"; return 0; fi
+          elif [[ "$2" == "1" && "$_rel" =~ ^work(/[^/]+(/env)?)?$ ]]; then
+            _HH_WHY="여러 세션을 품은 work 폴더 조작 ${_x}"; return 0
+          fi ;;
+      esac
+    done <<<"$_HH_ROOTS"
+  done
+  return 1
+}
+_hh_work_self() {  # $1=경로 → 실경로가 <하네스 홈>/work/<ID>/env/<자기 UUID>/<보호 이름 아닌 하위> 이고 NTFS 가 아니면 0
+  local _r _rel _rr _u _rest
+  [[ -n "$1" && "$1" == /* ]] || return 1
+  _rr=$(realpath -m -- "$1" 2>/dev/null) || return 1
+  [[ "$_rr" == /mnt/[c-z]/* ]] && return 1
+  _hh_roots_init
+  while IFS= read -r _r; do
+    [[ -n "$_r" && "$_rr" == "$_r"/work/* ]] || continue
+    _rel="${_rr#"$_r"/}"
+    [[ "$_rel" =~ ^work/[^/]+/env/([^/]+)/(.+)$ ]] || continue
+    _u="${BASH_REMATCH[1]}"; _rest="${BASH_REMATCH[2]}"
+    _hh_self_uuid "$_u" || continue
+    _hh_work_rest_prot "$_rest" 0 && continue
+    return 0
+  done <<<"$_HH_ROOTS"
+  return 1
+}
+# [C5 B8 F-HH-SD 하네스 정본 전환 C5 B8, harness_paths.session_dir 규칙] release 새 세션의 session-env/<UUID> 는
+#   <하네스 홈>/work/<ID>/env/<UUID> 실체를 가리키는 링크다. 실경로(realpath) 판정은 링크를 풀어 work 경로를 보므로
+#   session-env 문자열 판정과 어긋난다(자기 세션 쓰기 거짓 차단·허용 예외 누락).
+#   아래 도우미는 실경로가 "어느 base(…/.claude 또는 CLAUDE_CONFIG_DIR)의 session-env/<UUID> 링크 실체 하위" 일 때만
+#   session-env 꼴로 되돌린다. 링크 판정은 hp_session_dir(허용 실체 루트 집합)을 통과해야 한다. lib 이 없으면 되돌리지 않는다(종전 동작).
+_WG_SD_CANON=""; _WG_SD_ENT=""; _WG_SD_U=""; _WG_SD_REST=""
+_wg_sd_ok() {  # $1=base $2=UUID $3=실체 실경로 → base/session-env/UUID 가 허용 실체 링크이고 그 실경로가 $3 이면 0
+  local _b="${1%/}" _u="$2" _e="$3" _lr _hpd=""
+  [[ -n "$_b" && "$_b" == /* && -n "$_e" ]] || return 1
+  [[ -L "$_b/session-env/$_u" ]] || return 1
+  _lr=$(realpath -e -- "$_b/session-env/$_u" 2>/dev/null) || return 1
+  [[ "$_lr" == "$_e" ]] || return 1
+  declare -F hp_session_dir >/dev/null 2>&1 || return 1
+  CLAUDE_CONFIG_DIR="$_b" hp_session_dir -v _hpd "$_u" 2>/dev/null || return 1
+  [[ -n "$_hpd" ]]
+}
+_wg_sd_canon() {  # $1=실경로 → <하네스 홈>/work/<ID>/env/<UUID>[/하위] 가 session-env 링크 실체이면 _WG_SD_CANON=<base>/session-env/<UUID>[/하위] 로 두고 0
+  local _p="$1" _r _rel _id _u _rest _b
+  _WG_SD_CANON=""; _WG_SD_ENT=""; _WG_SD_U=""; _WG_SD_REST=""
+  [[ -n "$_p" && "$_p" == /* ]] || return 1
+  declare -F _hh_roots_init >/dev/null 2>&1 || return 1
+  _hh_roots_init
+  while IFS= read -r _r; do
+    [[ -n "$_r" && "$_p" == "$_r"/work/* ]] || continue
+    _rel="${_p#"$_r"/}"
+    [[ "$_rel" =~ ^work/([A-Za-z0-9][A-Za-z0-9._-]*)/env/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/(.*))?$ ]] || continue
+    _id="${BASH_REMATCH[1]}"; _u="${BASH_REMATCH[2]}"; _rest="${BASH_REMATCH[4]}"
+    for _b in "$HOME/.claude" "${CLAUDE_CONFIG_DIR:-}"; do
+      if _wg_sd_ok "$_b" "$_u" "$_r/work/$_id/env/$_u"; then
+        _WG_SD_ENT="$_r/work/$_id/env/$_u"; _WG_SD_U="$_u"; _WG_SD_REST="$_rest"
+        _WG_SD_CANON="${_b%/}/session-env/$_u${_rest:+/$_rest}"
+        return 0
+      fi
+    done
+  done <<<"$_HH_ROOTS"
+  return 1
+}
+_wg_sd_via_link() {  # $1=입력 경로(문자열) $2=그 실경로 → 입력이 유효한 session-env/<UUID> 링크를 거쳐 같은 실체 하위를 가리키면 0
+  local _a _ab _tail
+  [[ -n "$1" && "$1" == /* ]] || return 1
+  _wg_sd_canon "$2" || return 1
+  _a=$(realpath -m -s -- "$1" 2>/dev/null) || return 1
+  _tail="/session-env/$_WG_SD_U${_WG_SD_REST:+/$_WG_SD_REST}"
+  [[ "$_a" == *"$_tail" ]] || return 1
+  _ab="${_a%"$_tail"}"
+  _wg_sd_ok "$_ab" "$_WG_SD_U" "$_WG_SD_ENT" || return 1
+  _WG_SD_VL+="$2"$'\n'
+  return 0
+}
+# 같은 도구 호출의 대상 목록에는 입력 경로와 그 실경로 사본(_r1_targets)이 함께 들어온다.
+#   입력 경로가 링크 경유로 인정된 실경로는 기억해 두고, 실경로 사본 항목도 같은 판정을 받게 한다.
+_WG_SD_VL=""
+_wg_sd_vl_has() {  # $1=경로 → 이번 호출에서 링크 경유로 인정된 실경로이면 0
+  [[ -n "$1" && -n "$_WG_SD_VL" ]] || return 1
+  [[ $'\n'"$_WG_SD_VL" == *$'\n'"$1"$'\n'* ]]
+}
+_HH_PFX=""
+_hh_cmd_pat() {  # 하네스 홈 참조 PCRE 앞부분 → _HH_PFX
+  [[ -n "$_HH_PFX" ]] && return 0
+  local _r _alt='(?:~|\$HOME|\$\{HOME\})/\.harness'
+  _hh_roots_init
+  while IFS= read -r _r; do
+    [[ -n "$_r" ]] || continue
+    _alt+='|\Q'"$_r"'\E'
+  done <<<"$_HH_ROOTS"
+  _HH_PFX="(?:${_alt})"
+  return 0
+}
+_hh_cmd_code() {  # $1=명령 → 코드 영역 또는 하네스 홈 자체 언급이면 0
+  _hh_cmd_pat
+  printf '%s' "$1" | grep -qP -- "${_HH_PFX}(?:/+(?:releases|active|current|hooks|lib|scripts|config|agents|bin|mcp-servers|plugins)(?=[/\\s\"';&|)<>]|\$)|/*(?=[\\s\"';&|)<>]|\$))" 2>/dev/null
+}
+_hh_cmd_work_hit() {  # $1=명령 → 타 세션 work 경로·자기 세션 보호 이름·여러 세션을 품은 work 폴더 언급이면 0(_HH_WHY)
+  local _m _u _rest
+  _hh_cmd_pat
+  if printf '%s' "$1" | grep -qP -- "${_HH_PFX}/+work(?:/+[^/\\s\"';&|)<>]+(?:/+env)?)?/*(?=[\\s\"';&|)<>]|\$)" 2>/dev/null; then
+    _HH_WHY="셸 명령에 여러 세션을 품은 work 폴더 언급"; return 0
+  fi
+  while IFS= read -r _m; do
+    [[ -n "$_m" ]] || continue
+    _m="${_m//\/\//\/}"; _m="${_m//\/\//\/}"
+    [[ "$_m" =~ ^env/([^/]*)(/(.*))?$ ]] || continue
+    _u="${BASH_REMATCH[1]}"; _rest="${BASH_REMATCH[3]}"; _rest="${_rest%/}"
+    if ! _hh_self_uuid "$_u"; then _HH_WHY="셸 명령에 타 세션 work 세션 경로 언급(대상 ${_u})"; return 0; fi
+    if _hh_work_rest_prot "$_rest" 1; then _HH_WHY="셸 명령에 work 세션 경로의 보호 이름 언급(${_rest:-세션 폴더 자체}) — session-env 경로로 쓰십시오"; return 0; fi
+  done < <(printf '%s' "$1" | grep -oP -- "${_HH_PFX}/+work/+[^/\\s\"';&|)<>]+/+\\Kenv/+[^\\s\"';&|)<>]*" 2>/dev/null)
+  return 1
+}
+_hh_deployer_cmd() {  # $1=명령 → 신뢰 위치의 배포기 단일 실행(한 구간, 리다이렉트·치환·구분자 없음)이면 0
+  local _c="$1" _s="" _sr _a="" _hd _ok _r
+  local _re1='^[[:space:]]*(python3?([[:space:]]+-[BIsu]+)*[[:space:]]+)?([^[:space:]"'"'"']*/harness_update\.py)[[:space:]]+(deploy|rollback)([[:space:]]|$)'
+  local _re2='^[[:space:]]*(bash[[:space:]]+)?([^[:space:]"'"'"']*/bin/harness-rollback)([[:space:]]|$)'
+  [[ "$_c" == *$'\n'* || "$_c" == *'$('* || "$_c" == *'`'* ]] && return 1
+  case "$_c" in *[\;\&\|\<\>\\]*) return 1 ;; esac
+  if [[ "$_c" =~ $_re1 ]]; then
+    _s="${BASH_REMATCH[3]}"
+  elif [[ "$_c" =~ $_re2 ]]; then
+    _s="${BASH_REMATCH[2]}"
+  else
+    return 1
+  fi
+  case "$_s" in
+    '~/'*) _s="$HOME/${_s#\~/}" ;;
+    '$HOME/'*) _s="$HOME/${_s#\$HOME/}" ;;
+    '${HOME}/'*) _s="$HOME/${_s#\$\{HOME\}/}" ;;
+  esac
+  [[ "$_s" == /* ]] || return 1
+  _sr=$(realpath -e -- "$_s" 2>/dev/null) || return 1
+  declare -F hp_ai_root >/dev/null 2>&1 && hp_ai_root -v _a 2>/dev/null
+  if [[ -z "$_a" ]]; then
+    _hd=$(realpath -m -- "${BASH_SOURCE[0]%/*}" 2>/dev/null)
+    [[ "$_hd" == */.claude/hooks ]] && _a="${_hd%/.claude/hooks}"
+  fi
+  if [[ -n "$_a" ]]; then
+    for _ok in "$_a/.claude/scripts/harness_update.py" "$_a/bin/harness-rollback"; do
+      [[ "$_sr" == "$(realpath -e -- "$_ok" 2>/dev/null)" ]] && return 0
+    done
+  fi
+  _hh_roots_init
+  while IFS= read -r _r; do
+    [[ -n "$_r" ]] || continue
+    case "$_sr" in "$_r"/releases/*/harness_update.py|"$_r"/releases/*/bin/harness-rollback) return 0 ;; esac
+  done <<<"$_HH_ROOTS"
+  return 1
+}
+# [C5 D-17·D-23] 셸 명령의 데이터 구간을 지운 나머지로 코드 영역 언급을 다시 본다(_hh_cmd_data_only).
+#   데이터 구간 ⓐ git commit -m "$(cat <<'X' … X )" 와 git commit -F - <<'X' 의 heredoc 본문(커밋 메시지)
+#              ⓑ cat [> 파일] <<'X' 의 heredoc 본문(파일 내용 — 쓰기 대상 파일 경로는 머리 줄에 남아 그대로 판정된다)
+#              ⓒ python3 [-B…] [-] <<'X' 본문 — 쓰기 호출(open 쓰기 모드·os·shutil·pathlib 쓰기)의 대상이 전부 리터럴 절대경로이고
+#                 하네스 홈 밖이며(실경로 포함), 실행·동적 접근(subprocess·os.system·exec·eval·getattr·허용 밖 import 등)이 없을 때만
+#   조건: heredoc 종결자 인용('X'·"X"·\X) 또는 본문에 $( 와 ` 없음(ⓒ 는 인용 필수). 머리 앞부분은 따옴표·$·`·\·#·<>(){} 없는 단순 명령과
+#         구분자(&& || ;)뿐이고, 그 앞 줄도 단순 줄이며, 한 줄에 heredoc 하나, pipe·명령 치환으로 이어지지 않고, PATH= 대입이 없다.
+#   하나라도 어긋나면 지우지 않는다(종전처럼 차단). 스위치·면제 표식·포인터·LKG·work 판정은 원문 그대로 본다(이 함수와 무관).
+#   잔존 한계: 단순 -m "…" 커밋 메시지·python -c 문자열은 대상이 아니다(heredoc 이나 -F 파일을 쓴다). 명령 검색 경로의 cat·python3·git
+#   바꿔치기는 문자열 판정의 한계다(F-HH-PROT 기존 한계와 같은 등급). 도우미 실패·4초 초과는 차단 유지(fail-closed).
+_hh_cmd_data_only() {  # $1=명령 → 데이터 구간을 지운 나머지에 코드 영역 언급이 없으면 0
+  local _HH_DS_PY="" _s=""
+  command -v python3 >/dev/null 2>&1 || return 1
+  _hh_roots_init
+  read -r -d '' _HH_DS_PY <<'HHDSPY'
+import os, re, ast
+CMD = os.environ.get("_HH_DS_CMD", "")
+ROOTS = [r.rstrip("/") for r in os.environ.get("_HH_DS_ROOTS", "").split("\n") if r.strip()]
+SP = r"[^\s'\"`$\\;&|<>(){}#]"
+SIMPLE = re.compile(r"[^'\"`$\\#<>(){}]*")
+PRE = re.compile(r"[ \t]*|[^'\"`$\\#<>(){}]*(?:&&|\|\||;)[ \t]*")
+HOP = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([A-Za-z_]\w*)'|\"([A-Za-z_]\w*)\"|\\([A-Za-z_]\w*)|([A-Za-z_]\w*))")
+GITC = r"(?<![\w./-])git(?:[ \t]+-C[ \t]+" + SP + r"+)*[ \t]+commit(?:[ \t]+" + SP + r"+)*?"
+RE_A = re.compile(r"(?P<pre>.*?)" + GITC + r"[ \t]+(?:-m|--message=?)[ \t]*\"\$\([ \t]*cat[ \t]*")
+RE_AF = re.compile(r"(?P<pre>.*?)" + GITC + r"[ \t]+(?:-F[ \t]*-|--file(?:=|[ \t]+)-)(?:[ \t]+" + SP + r"+)*[ \t]*")
+RE_B = re.compile(r"(?P<pre>.*?)(?<![\w./-])cat(?:[ \t]+>>?[ \t]*" + SP + r"+)?[ \t]*")
+RE_B_REST = re.compile(r"(?:[ \t]*>>?[ \t]*" + SP + r"+)?[ \t]*")
+RE_C = re.compile(r"(?P<pre>.*?)(?<![\w./-])python(?:3(?:\.\d+)?)?(?:[ \t]+-[BIsuESOq]+)*(?:[ \t]+-(?:[ \t]+" + SP + r"+)*)?[ \t]*")
+RE_CLOSE = re.compile(r"[ \t]*\)\"(?P<tail>.*)")
+
+FORBID = {"exec", "eval", "compile", "__import__", "getattr", "setattr", "delattr", "globals", "locals", "vars",
+          "system", "popen", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+          "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe", "fork", "forkpty",
+          "posix_spawn", "posix_spawnp", "subprocess", "Popen", "check_call", "check_output", "getoutput",
+          "getstatusoutput", "ctypes", "importlib", "__builtins__", "__dict__", "__class__", "__subclasses__",
+          "__globals__", "__code__", "breakpoint", "startfile", "run_path", "run_module", "load_module", "exec_module"}
+IMP_OK = {"os", "os.path", "re", "sys", "json", "io", "pathlib", "textwrap", "difflib", "hashlib", "glob", "shutil",
+          "collections", "itertools", "functools", "string", "datetime", "time", "codecs", "fnmatch", "stat", "math",
+          "unicodedata", "pprint"}
+MODS = {"os", "shutil", "io", "codecs", "pathlib"}
+PATHC = {"Path", "PurePath", "PosixPath", "PurePosixPath"}
+RECV_ONLY = {"write_text", "write_bytes", "open", "touch", "mkdir", "unlink", "rmdir", "chmod", "lchmod"}
+RECV_ARG0 = {"rename", "replace", "symlink_to", "hardlink_to", "link_to"}
+METH_SINK = RECV_ONLY | RECV_ARG0 | {"remove", "makedirs", "removedirs", "renames", "symlink", "link", "chown",
+                                     "lchown", "truncate", "utime", "mkfifo", "mknod", "chdir", "copy", "copy2",
+                                     "copyfile", "copytree", "copymode", "copystat", "move", "rmtree",
+                                     "make_archive", "unpack_archive"}
+STR_RET = {"read", "read_text", "replace", "strip", "lstrip", "rstrip", "lower", "upper", "format", "join", "decode",
+           "sub", "getvalue", "dumps", "dedent", "expandtabs", "title", "capitalize", "casefold", "removeprefix",
+           "removesuffix", "zfill", "center", "ljust", "rjust", "translate", "swapcase"}
+
+
+class Unsafe(Exception):
+    pass
+
+
+def path_ok(v):
+    if not isinstance(v, str) or not v.startswith("/") or ".harness" in v:
+        return False
+    rv = os.path.realpath(v)
+    if "/.harness" in rv:
+        return False
+    for r in ROOTS:
+        if rv == r or rv.startswith(r + "/"):
+            return False
+    return True
+
+
+def py_safe(src):
+    if len(src) > 262144:
+        return False
+    try:
+        tree = ast.parse(src)
+    except Exception:
+        return False
+    binds, assigns, sinkfn = {}, {}, set()
+
+    def bind(n, val=None):
+        binds.setdefault(n, []).append(val)
+
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.Name):
+            if nd.id in FORBID:
+                return False
+            if isinstance(nd.ctx, (ast.Store, ast.Del)):
+                bind(nd.id, "other")
+        elif isinstance(nd, ast.Attribute):
+            if nd.attr in FORBID:
+                return False
+        elif isinstance(nd, ast.arg):
+            bind(nd.arg, "other")
+        elif isinstance(nd, (ast.Import, ast.ImportFrom)):
+            mod = nd.module if isinstance(nd, ast.ImportFrom) else None
+            if isinstance(nd, ast.ImportFrom) and (nd.level or mod not in IMP_OK):
+                return False
+            for a in nd.names:
+                if a.name in FORBID or (a.asname or "") in FORBID or a.name == "*":
+                    return False
+                if mod is None and a.name not in IMP_OK:
+                    return False
+                nm = a.asname or a.name.split(".")[0]
+                bind(nm, "other")
+                if mod in ("os", "shutil") and a.name in METH_SINK:
+                    sinkfn.add(nm)
+                if mod in ("io", "codecs") and a.name == "open":
+                    sinkfn.add(nm)
+        elif isinstance(nd, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bind(nd.name, "other")
+        elif isinstance(nd, ast.ExceptHandler) and nd.name:
+            bind(nd.name, "other")
+        elif isinstance(nd, (ast.Global, ast.Nonlocal)):
+            return False
+        elif hasattr(ast, "MatchAs") and isinstance(nd, (ast.MatchAs, ast.MatchStar)) and getattr(nd, "name", None):
+            bind(nd.name, "other")
+    # 대입 값 기록(Name Store 로 이미 'other' 가 들어갔으므로 그 자리를 값으로 바꾼다)
+    for nd in ast.walk(tree):
+        if isinstance(nd, ast.Assign):
+            for t in nd.targets:
+                if isinstance(t, ast.Name):
+                    assigns.setdefault(t.id, []).append(nd.value)
+        elif isinstance(nd, ast.AugAssign) and isinstance(nd.target, ast.Name):
+            assigns.setdefault(nd.target.id, []).append(("aug", nd.op, nd.target, nd.value))
+        elif isinstance(nd, ast.AnnAssign) and isinstance(nd.target, ast.Name) and nd.value is not None:
+            assigns.setdefault(nd.target.id, []).append(nd.value)
+
+    def only_assign(n):
+        # 그 이름의 모든 결합이 단일 이름 대입(Assign·AugAssign·AnnAssign)인가
+        return n in binds and len(binds[n]) == len(assigns.get(n, []))
+
+    def resolve(e, d=0):
+        if d > 8:
+            return None
+        if isinstance(e, ast.Constant) and isinstance(e.value, str):
+            return e.value
+        if isinstance(e, ast.Name):
+            vs = assigns.get(e.id, [])
+            if only_assign(e.id) and len(vs) == 1 and not isinstance(vs[0], tuple):
+                return resolve(vs[0], d + 1)
+            return None
+        if isinstance(e, ast.BinOp) and isinstance(e.op, (ast.Add, ast.Div)):
+            a, b = resolve(e.left, d + 1), resolve(e.right, d + 1)
+            if a is None or b is None:
+                return None
+            return a + b if isinstance(e.op, ast.Add) else os.path.join(a, b)
+        if isinstance(e, ast.Call) and not e.keywords:
+            f = e.func
+            fn = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+            dotted = ""
+            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Attribute) and isinstance(f.value.value, ast.Name):
+                dotted = f.value.value.id + "." + f.value.attr + "." + f.attr
+            if dotted == "os.path.join" or fn in PATHC:
+                if fn in PATHC and isinstance(f, ast.Attribute) and not (isinstance(f.value, ast.Name) and f.value.id == "pathlib"):
+                    return None
+                vs = [resolve(a, d + 1) for a in e.args]
+                if not vs or any(v is None for v in vs):
+                    return None
+                return os.path.join(*vs)
+            if isinstance(f, ast.Attribute) and fn in ("resolve", "absolute") and not e.args:
+                return resolve(f.value, d + 1)
+        return None
+
+    busy = set()
+
+    def strish(e, d=0):
+        if d > 12:
+            return False
+        if isinstance(e, ast.Constant) and isinstance(e.value, str):
+            return True
+        if isinstance(e, ast.JoinedStr):
+            return True
+        if isinstance(e, ast.BinOp) and isinstance(e.op, (ast.Add, ast.Mod)):
+            return strish(e.left, d + 1) or strish(e.right, d + 1)
+        if isinstance(e, ast.Call):
+            f = e.func
+            if isinstance(f, ast.Name) and f.id == "str":
+                return True
+            if isinstance(f, ast.Attribute) and f.attr in STR_RET:
+                return True
+            return False
+        if isinstance(e, ast.Name):
+            if e.id in busy:
+                return True
+            if not only_assign(e.id):
+                return False
+            busy.add(e.id)
+            try:
+                for v in assigns[e.id]:
+                    if isinstance(v, tuple):
+                        if not (isinstance(v[1], (ast.Add, ast.Mod))):
+                            return False
+                        continue
+                    if not strish(v, d + 1):
+                        return False
+                return True
+            finally:
+                busy.discard(e.id)
+        return False
+
+    def operands_ok(ops):
+        for o in ops:
+            if isinstance(o, ast.Constant) and not isinstance(o.value, str):
+                continue
+            if not path_ok(resolve(o)):
+                return False
+        return True
+
+    for nd in ast.walk(tree):
+        if not isinstance(nd, ast.Call):
+            continue
+        f = nd.func
+        kwv = [k.value for k in nd.keywords]
+        if isinstance(f, ast.Name):
+            if f.id == "open":
+                mode = nd.args[1] if len(nd.args) > 1 else next((k.value for k in nd.keywords if k.arg == "mode"), None)
+                if mode is None:
+                    continue
+                if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and not re.search(r"[wax+]", mode.value):
+                    continue
+                tgt = nd.args[0] if nd.args else next((k.value for k in nd.keywords if k.arg == "file"), None)
+                if tgt is None or not path_ok(resolve(tgt)):
+                    return False
+            elif f.id in sinkfn:
+                if not operands_ok(list(nd.args) + kwv):
+                    return False
+        elif isinstance(f, ast.Attribute) and f.attr in METH_SINK:
+            recv = f.value
+            if isinstance(recv, ast.Name) and recv.id in MODS and only_assign(recv.id) is False and recv.id in binds:
+                # 모듈 이름(import 로 결합)
+                if recv.id in ("io", "codecs") and f.attr == "open":
+                    mode = nd.args[1] if len(nd.args) > 1 else next((k.value for k in nd.keywords if k.arg == "mode"), None)
+                    if mode is None or (isinstance(mode, ast.Constant) and isinstance(mode.value, str) and not re.search(r"[wax+]", mode.value)):
+                        continue
+                    if not nd.args or not path_ok(resolve(nd.args[0])):
+                        return False
+                    continue
+                if not operands_ok(list(nd.args) + kwv):
+                    return False
+                continue
+            if isinstance(recv, ast.Attribute) and isinstance(recv.value, ast.Name) and recv.value.id == "os" and recv.attr == "path":
+                continue
+            if f.attr == "replace" and strish(recv):
+                continue
+            if f.attr in RECV_ONLY:
+                ops = [recv]
+            elif f.attr in RECV_ARG0:
+                ops = [recv] + list(nd.args[:1]) + [k.value for k in nd.keywords if k.arg == "target"]
+                if not nd.args and not nd.keywords:
+                    return False
+            else:
+                ops = [recv] + list(nd.args) + kwv
+            if not operands_ok(ops):
+                return False
+    return True
+
+
+def strip(cmd):
+    lines = cmd.split("\n")
+    out, i, changed, clean = [], 0, False, True
+    while i < len(lines):
+        L = lines[i]
+        i += 1
+        ms = list(HOP.finditer(L))
+        if not ms:
+            out.append(L)
+            if not SIMPLE.fullmatch(L):
+                clean = False
+            continue
+        if len(ms) > 1:
+            return None
+        m = ms[0]
+        dash, quoted = m.group(1) == "-", m.group(5) is None
+        tag = m.group(2) or m.group(3) or m.group(4) or m.group(5)
+        body, term = [], None
+        while i < len(lines):
+            l2 = lines[i]
+            i += 1
+            if (l2.lstrip("\t") if dash else l2) == tag:
+                term = l2
+                break
+            body.append(l2)
+        if term is None:
+            return None
+        head, rest = L[:m.start()], L[m.end():]
+        btxt = "\n".join(body)
+        plain = quoted or ("$(" not in btxt and "`" not in btxt)
+        kind = None
+        if clean and plain:
+            for k, rx in (("A", RE_A), ("AF", RE_AF), ("B", RE_B), ("C", RE_C)):
+                mm = rx.fullmatch(head)
+                if not mm:
+                    continue
+                pre = mm.group("pre")
+                if not PRE.fullmatch(pre) or "PATH=" in pre:
+                    continue
+                if k in ("A", "AF", "C") and rest.strip():
+                    continue
+                if k == "B" and not RE_B_REST.fullmatch(rest):
+                    continue
+                if k == "C" and not (quoted and py_safe(btxt)):
+                    continue
+                kind = k
+                break
+        if kind == "A":
+            if i >= len(lines):
+                kind = None
+            else:
+                mc = RE_CLOSE.fullmatch(lines[i])
+                tail = mc.group("tail") if mc else None
+                if tail is None or not SIMPLE.fullmatch(tail) or not (tail.strip() == "" or re.match(r"[ \t]*(?:&&|\|\||;)", tail)):
+                    kind = None
+        if kind:
+            out.extend([L, term])
+            changed = True
+            if kind == "A":
+                out.append(lines[i])
+                i += 1
+        else:
+            out.extend([L] + body + [term])
+            clean = False
+    return ("\n".join(out), changed)
+
+
+try:
+    r = strip(CMD)
+except Exception:
+    r = None
+if r and r[1]:
+    print("STRIPPED:" + r[0])
+else:
+    print("NONE")
+HHDSPY
+  _s=$(_HH_DS_CMD="$1" _HH_DS_ROOTS="$_HH_ROOTS" timeout 4 python3 -I -B -S -c "$_HH_DS_PY" 2>/dev/null) || return 1
+  [[ "$_s" == STRIPPED:* ]] || return 1
+  _hh_cmd_code "${_s#STRIPPED:}" && return 1
+  return 0
+}
+# [C5 D-28 F-HH-SD] 셸 사전 필터 보강 — 하네스 홈이 링크·포인터면 그 실경로에는 '.harness' 문자열이 없다.
+#   도구 입력에 하네스 홈 루트(_HH_ROOTS: $HOME/.harness·그 실경로·포인터와 그 실경로) 문자열이 있으면 '.harness' 언급과 같게 아래 판정을 거치게 한다.
+_hh_ti_root() {  # $1=도구 입력 JSON → 하네스 홈 루트 문자열이 있으면 0
+  local _r
+  [[ -n "$1" ]] || return 1
+  _hh_roots_init
+  while IFS= read -r _r; do
+    [[ -n "$_r" && "$_r" != "/" ]] || continue
+    [[ "$1" == *"$_r"* ]] && return 0
+  done <<<"$_HH_ROOTS"
+  return 1
+}
+# [C5 D-31 F-HH-SD] release 모드 안내 경로(<hooks>/lib/wt_lib.py = 하네스 판 트리)의 실행만 좁게 연다(코드 영역 쓰기 아님).
+#   조건: 한 구간(줄바꿈·$( )·백틱·; & | < > \ 없음), python3 [-B…] <경로>/hooks/lib/wt_lib.py <허용 하위 명령>,
+#   실경로가 <하네스 홈 루트>/releases/<판>/…/hooks/lib/wt_lib.py, 나머지 인자에 $ 와 하네스 홈 언급이 없음.
+#   허용 하위 명령: ensure·adopt·push(문서 안내 경로)와 조회형 canonical·classify·claim-check·doctor·audit. link·claim·lock-check·guard 는 열지 않는다.
+_hh_wtlib_cmd() {  # $1=명령 → 위 조건을 모두 만족하면 0
+  local _c="$1" _s _sr _rest _r
+  local _re='^[[:space:]]*python3?([[:space:]]+-[BIsu]+)*[[:space:]]+([^[:space:]"'"'"']*/hooks/lib/wt_lib\.py)[[:space:]]+(ensure|adopt|push|canonical|classify|claim-check|doctor|audit)(([[:space:]][^$]*)?)$'
+  [[ "$_c" == *$'\n'* || "$_c" == *'$('* || "$_c" == *'`'* ]] && return 1
+  case "$_c" in *[\;\&\|\<\>\\]*) return 1 ;; esac
+  [[ "$_c" =~ $_re ]] || return 1
+  _s="${BASH_REMATCH[2]}"; _rest="${BASH_REMATCH[4]}"
+  case "$_s" in
+    '~/'*) _s="$HOME/${_s#\~/}" ;;
+  esac
+  [[ "$_s" == /* ]] || return 1
+  [[ "$_rest" == *'$'* ]] && return 1
+  _hh_cmd_pat
+  printf '%s' "$_rest" | grep -qP -- "$_HH_PFX" 2>/dev/null && return 1
+  [[ "$_rest" == *.harness* ]] && return 1
+  _sr=$(realpath -e -- "$_s" 2>/dev/null) || return 1
+  _hh_roots_init
+  while IFS= read -r _r; do
+    [[ -n "$_r" ]] || continue
+    case "$_sr" in "$_r"/releases/*/hooks/lib/wt_lib.py) return 0 ;; esac
+  done <<<"$_HH_ROOTS"
+  return 1
+}
+# [C8 D-94] 하네스 홈 판 트리의 otodo 출력기(읽기 전용) 실행만 좁게 연다(코드 영역 쓰기 아님).
+#   otodo SKILL.md 가 하네스 홈 판 트리 경로를 안내하는데, active·current·releases 는 코드 영역 이름이라 아래 셸 판정이 먼저 막았다.
+#   조건(모두 참): bash_exec · env 인자 없음 · 명령이 정확히 `python3 -B <절대경로>/otodo.py --uuid <자기 세션 UUID>` 5토큰
+#   (선두 `python3 -B $HOME/` 리터럴만 실제 HOME 으로 바꿔 판정) · 리다이렉트·구분자·치환·따옴표·글롭·개행·$·~·= 없음
+#   · 실경로가 <하네스 홈 루트>/releases/<판 하나>/plugins/harness/skills/otodo/scripts/otodo.py 이고
+#   · AI 원본(hp_ai_root, 없으면 자기 hooks 위치가 <루트>/.claude/hooks 일 때 그 루트)의 src/plugins/harness/skills/otodo/scripts/otodo.py
+#     (없으면 .claude/skills/otodo/scripts/otodo.py) 와 바이트가 같을 때만. AI 원본 판이 없으면 열지 않는다(fail-closed).
+#   활성 상태(PLAN·DEV·TEST·DONE) 메인 판정은 아래 _gf_otodo_exempt 가 따로 한다(이 함수는 하네스 홈 언급 판정만 연다).
+_hh_otodo_cmd() {  # $1=명령 → 위 조건을 모두 만족하면 0
+  local _c="$1" _env _real _r _rel _a="" _hd _cand _ok=0
+  local -a _t=()
+  [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] || return 1
+  _env=$(jq -r '[.tool_input.env, .tool_input.environ, .tool_input.environment] | map(select(. != null and . != {} and . != "")) | length' <<<"$INPUT" 2>/dev/null || echo 1)
+  [[ "$_env" == "0" ]] || return 1
+  local _pre='python3 -B $HOME/'
+  if [[ "$_c" == "$_pre"* && "$HOME" == /* ]]; then
+    _c="python3 -B ${HOME}/${_c#"$_pre"}"
+  fi
+  case "$_c" in
+    *$'\n'*|*$'\r'*|*$'\t'*|*';'*|*'&'*|*'|'*|*'<'*|*'>'*|*'$'*|*'`'*|*'('*|*')'*|*'\'*|*'"'*|*"'"*|*'*'*|*'?'*|*'['*|*']'*|*'{'*|*'}'*|*'!'*|*'#'*|*'~'*|*'='*) return 1 ;;
+  esac
+  read -r -a _t <<<"$_c"
+  (( ${#_t[@]} == 5 )) || return 1
+  [[ "${_t[0]}" == "python3" && "${_t[1]}" == "-B" && "${_t[3]}" == "--uuid" ]] || return 1
+  _hh_self_uuid "${_t[4]}" || return 1
+  [[ "${_t[2]}" == /* && "${_t[2]##*/}" == "otodo.py" ]] || return 1
+  _real=$(realpath -e -- "${_t[2]}" 2>/dev/null) || return 1
+  [[ -n "$_real" && -f "$_real" ]] || return 1
+  _hh_roots_init
+  while IFS= read -r _r; do
+    [[ -n "$_r" && "$_real" == "$_r"/releases/* ]] || continue
+    _rel="${_real#"$_r"/releases/}"
+    [[ "$_rel" =~ ^[^/]+/plugins/harness/skills/otodo/scripts/otodo\.py$ ]] && _ok=1
+  done <<<"$_HH_ROOTS"
+  [[ "$_ok" == 1 ]] || return 1
+  declare -F hp_ai_root >/dev/null 2>&1 && hp_ai_root -v _a 2>/dev/null
+  if [[ -z "$_a" ]]; then
+    _hd=$(realpath -m -- "${BASH_SOURCE[0]%/*}" 2>/dev/null)
+    [[ "$_hd" == */.claude/hooks ]] && _a="${_hd%/.claude/hooks}"
+  fi
+  [[ "$_a" == /* ]] || return 1
+  for _cand in "$_a/src/plugins/harness/skills/otodo/scripts/otodo.py" "$_a/.claude/skills/otodo/scripts/otodo.py"; do
+    [[ -f "$_cand" ]] || continue
+    cmp -s -- "$_real" "$_cand" && return 0
+    return 1
+  done
+  return 1
+}
+if [[ -n "$_ASKQ_K" ]]; then
+  _HH_TI="${_CRUD_TI:-$(echo "$INPUT" | jq -c '.tool_input // {}' 2>/dev/null || echo "")}"
+  _HH_HIT=""
+  if [[ "$_ASKQ_K" == "shell" ]]; then
+    if [[ "$_HH_TI" == *.harness* || "$_HH_TI" == *state/switches* || "$_HH_TI" == *deploy/waiver.json* || "$_HH_TI" == *state/crud_waiver* || \
+          "$_HH_TI" == *claude-harness* || "$_HH_TI" == *state/ai_root* || "$_HH_TI" == *state/lkg* ]] || _hh_ti_root "$_HH_TI"; then
+      _HH_CMD=$(jq -r '[.command,.cmd] | map(select(type=="string"))[0] // empty' <<<"$_HH_TI" 2>/dev/null || echo "")
+      if [[ "$_HH_CMD" == *deploy/waiver.json* ]]; then
+        _HH_HIT="셸 명령에 배포 일회 면제 표식(deploy/waiver.json) 언급"
+      elif [[ "$_HH_CMD" == *state/crud_waiver* ]]; then
+        _HH_HIT="셸 명령에 CRUD 판정 사용자 면제 표식(state/crud_waiver) 언급"
+      elif ! _askq_ro_cmd "$_HH_CMD"; then
+        if [[ "$_HH_CMD" == *state/switches* ]]; then
+          _HH_HIT="셸 명령에 하네스 스위치(state/switches) 언급 — 엄격 읽기 전용 아님"
+        elif [[ "$_HH_CMD" == *.harness_root* ]]; then
+          _HH_HIT="셸 명령에 판 트리 표식(.harness_root) 언급 — 엄격 읽기 전용 아님"
+        elif [[ "$_HH_CMD" == *claude-harness/harness_home* || "$_HH_CMD" == *claude-harness/ai_root* ]]; then
+          _HH_HIT="셸 명령에 하네스 위치 포인터(claude-harness/harness_home·ai_root) 언급 — 엄격 읽기 전용 아님"
+        elif [[ "$_HH_CMD" == *state/ai_root* ]]; then
+          _HH_HIT="셸 명령에 AI 원본 포인터(state/ai_root) 언급 — 엄격 읽기 전용 아님"
+        elif _HH_LKG_RE='state/+lkg([/[:space:]"'"'"';&|)<>]|$)' && [[ "$_HH_CMD" =~ $_HH_LKG_RE ]]; then
+          _HH_HIT="셸 명령에 LKG 사본 폴더(state/lkg) 언급 — 엄격 읽기 전용 아님"
+        elif _hh_cmd_code "$_HH_CMD" && ! _hh_deployer_cmd "$_HH_CMD" && ! _hh_cmd_data_only "$_HH_CMD" && ! _hh_wtlib_cmd "$_HH_CMD" && ! _hh_otodo_cmd "$_HH_CMD"; then
+          _HH_HIT="셸 명령에 하네스 홈 코드 영역 언급 — 엄격 읽기 전용·배포기 단일 실행 아님"
+        elif _hh_cmd_work_hit "$_HH_CMD"; then
+          _HH_HIT="$_HH_WHY"
+        fi
+      fi
+    fi
+  elif [[ "$_ASKQ_K" == "dir" || "$_HH_TI" == *.harness* || "$_HH_TI" == *state/* || "$_HH_TI" == */.claude/* || "$_HH_TI" == *hooks* || "$_HH_TI" == *work/* || "$_HH_TI" == *claude-harness* ]]; then
+    _hh_flag=0; [[ "$_ASKQ_K" == "dir" ]] && _hh_flag=1
+    _hh_base=$(jq -r '[.source,.src,.path,.file_path,.filepath] | map(select(type=="string" and . != ""))[0] // empty' <<<"$_HH_TI" 2>/dev/null)
+    case "$TOOL_NAME" in
+      mcp__oio__file_copy|mcp__oio__file_symlink) _hh_list="" ;;
+      mcp__oio__dir_move|mcp__oio__dir_rename)
+        _hh_list=$(jq -r '[.path,.file_path,.source,.src,.destination,.dest,.dst,.target,.to,.new_name,.name] | map(select(type=="string" and . != ""))[]' <<<"$_HH_TI" 2>/dev/null) ;;
+      *) _hh_list=$(jq -r '[.path,.file_path,.filepath,.notebook_path,.source,.src] | map(select(type=="string" and . != ""))[]' <<<"$_HH_TI" 2>/dev/null) ;;
+    esac
+    [[ "$_ASKQ_K" == "file" ]] && _hh_list+=$'\n'"$(_r1_targets "$_HH_TI" | cut -f1)"
+    while IFS= read -r _hh_p; do
+      [[ -n "$_hh_p" ]] || continue
+      [[ "$_hh_p" == /* || -z "$_hh_base" ]] || _hh_p="$(dirname -- "$_hh_base")/$_hh_p"
+      if _hh_path_hit "$_hh_p" "$_hh_flag"; then _HH_HIT="$_HH_WHY"; break; fi
+    done <<<"$_hh_list"
+  fi
+  if [[ -n "$_HH_HIT" ]]; then
+    source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/write_error.sh" 2>/dev/null || true
+    declare -F log_hook_error >/dev/null 2>&1 && \
+      log_hook_error "HOOK_BLOCK_HH_PROT" "$TOOL_NAME" "하네스 홈 보호 대상 변경 시도 — ${_HH_HIT}" "$(echo "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null)"
+    declare -F sr_mark_block >/dev/null 2>&1 || source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/script_recheck.sh" 2>/dev/null || true
+    declare -F sr_mark_block >/dev/null 2>&1 && sr_mark_block "F-HH-PROT" "$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)" >/dev/null 2>&1
+    _HH_HIT_J=$(printf '%s' "$_HH_HIT" | tr '"\\' "''")
+    echo "{\"decision\":\"block\",\"reason\":\"🚫 [F-HH-PROT] 하네스 홈 보호 대상입니다(${TOOL_NAME}: ${_HH_HIT_J}). 코드 영역(releases·active·current·hooks·lib·scripts·config·agents·bin·mcp-servers·plugins)은 배포기(AI 원본의 harness_update.py deploy 또는 rollback, bin/harness-rollback)만 바꿉니다. 스위치(state/switches)와 배포 일회 면제 표식(state/deploy/waiver.json)은 사용자만 만듭니다(면제는 사용자가 /odeploywaiver <사유> 를 직접 입력). CRUD 판정 사용자 면제 표식(state/crud_waiver)도 사용자가 /ocrudwaiver <사유> 를 직접 입력해야만 생깁니다. work 세션 경로(work/<ID>/env/<UUID>)는 자기 세션만 쓰고, 메타·계약·표식 파일은 session-env 경로로 쓰십시오. 개발은 AI 원본 저장소에서 하십시오. 읽기는 mcp__oio__file_read·list_dir·Grep 또는 엄격 읽기 전용 셸 명령으로 하십시오. 과차단이면 우회하지 말고 리드에게 보고하십시오(L-597).\"}"
     exit 2
   fi
 fi
@@ -2992,6 +3775,8 @@ case "$TOOL_NAME" in
         #   그 밖(프로젝트 소스·PROJECT.md·경로 없는 탐색)은 종전대로 [L-248] 차단.
         _wg_explore_paths
         _OK_EXPLORE_PATH="$_WG_XP_RES"
+        # [C5 B8 F-HH-SD] 실경로가 session-env 링크 실체 하위면 session-env 꼴로 판정한다
+        if declare -F _wg_sd_canon >/dev/null 2>&1 && _wg_sd_canon "$_OK_EXPLORE_PATH"; then _OK_EXPLORE_PATH="$_WG_SD_CANON"; fi
         _OK_CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
         if [[ "$_OK_EXPLORE_PATH" == */.claude/session-env/* || "$_OK_EXPLORE_PATH" == */.claude/hooks/* || \
               "$_OK_EXPLORE_PATH" == */.claude/evidence/* || "$_OK_EXPLORE_PATH" == /tmp/* || \
@@ -3187,7 +3972,7 @@ fi
 # 설계: ① safe_click.ps1 자신을 호출하는 명령은 반드시 통과시킨다(자기 차단 방지).
 #       ② 정의(DllImport 선언)가 아니라 ★실제 호출★ 패턴만 잡는다.
 #       ③ 판정 불가 시 fail-open — 무관한 명령을 막지 않는다.
-if [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] && [[ ! -f "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_SAFECLICK_GUARD" ]]; then
+if [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] && [[ ! -f "$_WG_SW_SAFECLICK_GUARD" ]]; then
   _wg_pre _SC_CMD "$_WG_CMD_OC" '.tool_input.command // .tool_input.cmd // empty'   # c205 D-9
   # ① safe_click.ps1 경유는 허용 (이 가드가 강제하는 정본 경로다)
   if ! echo "$_SC_CMD" | grep -q 'safe_click\.ps1'; then
@@ -3206,7 +3991,7 @@ fi
 #       CLAUDE.md 가 강제하는 mcp__oio__bash_exec 에는 ★한 번도 발동하지 않는다★ (실측 확인).
 # 조건: auto=ON AND status 에 ROOF(구 RALPH) 없음 AND oroof_active(구 oralph_active) 둘 다 부재 AND state 에 IDLE 쓰기 시도
 # 설계: auto 미설정 세션 무영향(최우선). DISABLE_OTO_GUARD 비상 스위치 존중. 그 외 예외는 fail-open.
-if [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] && [[ ! -f "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_OTO_GUARD" ]]; then
+if [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] && [[ ! -f "$_WG_SW_OTO_GUARD" ]]; then
   _wg_pre _O7_CMD "$_WG_CMD_OC" '.tool_input.command // .tool_input.cmd // empty'   # c205 D-9
   # state 파일 쓰기 + IDLE 토큰이 함께 있을 때만 검사 (조회/그 외 명령 무영향)
   if echo "$_O7_CMD" | grep -qP 'session-env/[^/]+/state\b' \
@@ -3951,7 +4736,7 @@ for seg in segs:
             out("CD")
 out("")
 '
-if [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] && [[ ! -f "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_DESTROY_GUARD" ]]; then
+if [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] && [[ ! -f "$_WG_SW_DESTROY_GUARD" ]]; then
   _wg_pre _DS_CMD "$_WG_CMD_OC" '.tool_input.command // .tool_input.cmd // empty'   # c205 D-9
 
   # ⓐ 이 hook 자신을 읽고/고치는 명령은 무조건 통과 (자기 차단 금지)
@@ -4132,7 +4917,7 @@ fi
 #      루트 검사). 값 `${V:-<리터럴 또는 $HOME…>}` 도 비어 있지 않은 정의로 인정하고 기본값으로 루트를 본다(`${V:-}`·`${V:-$X}` 는 비정의).
 #      잔존 한계: 함수 정의·eval·source 로 바뀌는 변수, 닫히지 않은 따옴표 대입(종전 분할 → 차단 쪽)은 정밀 판정하지 않는다.
 # 분할은 자체 quote·괄호 인식 awk(oio _split_and_commands 규칙)를 쓴다. 비상 스위치는 F-DESTROY-1 과 공유(hooks/DISABLE_DESTROY_GUARD).
-if [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] && [[ ! -f "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_DESTROY_GUARD" ]]; then
+if [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] && [[ ! -f "$_WG_SW_DESTROY_GUARD" ]]; then
   _wg_pre _D2_CMD "$_WG_CMD_OC" '.tool_input.command // .tool_input.cmd // empty'   # c205 D-9
   if [[ -n "$_D2_CMD" ]] && ! echo "$_D2_CMD" | grep -q 'write_guard\.sh'; then
     _D2_REASON=""
@@ -4510,7 +5295,7 @@ fi
 case "$TOOL_NAME" in
   mcp__oio__file_edit|mcp__oio__file_write)
     _L362_PATH=$(echo "$INPUT" | jq -r '.tool_input.path // .tool_input.file_path // empty' 2>/dev/null || echo "")
-    if [[ "$_L362_PATH" =~ session_manager\.py$ ]] || [[ "$_L362_PATH" =~ oio-mcp-server/.*\.py$ ]]; then
+    if [[ "$_L362_PATH" =~ session_manager\.py$ ]] || [[ "$_L362_PATH" =~ (oio-mcp-server|mcp-servers/oio)/.*\.py$ ]]; then  # [C7 D-80] BR 새 위치(mcp-servers/oio)·옛 위치 둘 다
       if [[ -f "$_L362_PATH" && -x "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/l362_lint.sh" ]]; then
         _L362_OUT=$("${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/l362_lint.sh" "$_L362_PATH" 2>&1)
         _L362_RC=$?
@@ -5812,6 +6597,8 @@ except Exception: print("")
       _gp=$(echo "$INPUT" | jq -r '.tool_input.path // .tool_input.file_path // .tool_input.filepath // empty' 2>/dev/null || echo "")
       [[ -n "$_gp" && "$_gp" == /* ]] || return 1
       _gr=$(realpath -m -- "$_gp" 2>/dev/null) || return 1
+      # [C5 B8 F-HH-SD] 실경로가 session-env 링크 실체 하위면 session-env 꼴로 판정한다
+      if declare -F _wg_sd_canon >/dev/null 2>&1 && _wg_sd_canon "$_gr"; then _gr="$_WG_SD_CANON"; fi
       for _gb in "${CLAUDE_CONFIG_DIR:-}" "$HOME/.claude"; do
         [[ -n "$_gb" ]] || continue
         _gbr=$(realpath -m -- "$_gb" 2>/dev/null || echo "$_gb")
@@ -5921,6 +6708,9 @@ except Exception: print("")
             _ISO3_P=$(awk '/^PPid:/{print $2}' "/proc/${_ISO3_P}/status" 2>/dev/null)
             _ISO3_I=$((_ISO3_I + 1))
           done
+          # [F-ISO-3 계보 조기 확정] 자기 순회가 끊겼으면(래퍼 종료 뒤 늦은 본문) 본문 시작 직후 /proc 에서 읽어 둔 값을 쓴다.
+          #   아래 대상 UUID 와 같아야 통과하는 판정은 그대로다.
+          if [[ -z "$_ISO3_PARENT" && -n "${_WG_LIN_EARLY:-}" ]]; then _ISO3_PARENT="$_WG_LIN_EARLY"; fi
           if [[ -n "$_ISO3_PARENT" && "$_ISO3_PARENT" == "$_ISO3_TARGET_UUID" ]]; then
             # 증명 성공: 나는 이 파이프라인이 spawn 한 팀에이전트다 → 자기 세션 영역이므로 허용
             exit 0
@@ -5930,6 +6720,11 @@ except Exception: print("")
         fi
       fi
       exit 0  # .claude/ 하위 oio 전역 허용 (session-env는 자기 UUID 한정)
+    fi
+    # [F-HH-PROT ④ 실경로 인정 — 하네스 정본 전환 C3 M1] <하네스 홈>/work/<ID>/env/<자기 UUID>/ 는 session-env/<자기 UUID> 의 실경로다.
+    #   위 .claude/session-env 허용과 같게 연다. 실경로가 자기 세션 work 경로이고 보호 이름이 아닐 때만(타 세션·보호 이름은 앞의 F-HH-PROT 가 막았다).
+    if [[ -n "$_OIO_PATH" ]] && declare -F _hh_work_self >/dev/null 2>&1 && _hh_work_self "$_OIO_PATH"; then
+      exit 0
     fi
     # /tmp/ 하위 경로 → 파이프라인 상태 무관 허용 (스크린샷 등 메타 도구)
     # L-NEW-ALLOW: oss 스크린샷, 임시 파일 작업 등 /tmp/ 경유 메타 도구 지원
@@ -6146,6 +6941,124 @@ except Exception: print("")
     fi
     # [c211 guardfix 결함1·결함4] 활성 상태 차단 직전 재확인(위 .claude 분기를 타지 못한 인자 형태 대비) — 좁은 예외만
     if _gf_main_session_exempt; then
+      exit 0
+    fi
+    # [인계 D conv_179553328059] 메인 PLAN·DEV·TEST·DONE 중 자기 세션의 연락 불가 고아 팀원 회수(teammate_reaper.py --teamless) 한 가지만 연다.
+    #   조건(모두 참): bash_exec · 메인(PIPELINE_UUID 없음·팀원 계보 아님) · env 인자 없음 · 명령이 정확히
+    #   `python3 -B <경로>/teammate_reaper.py --teamless --uuid <자기 session_id> [--apply] [--teamless-grace-min N]` (공백 토큰 단위 일치)
+    #   · <경로>/teammate_reaper.py 의 realpath 가 realpath(${HARNESS_HOME:-$HOME/.harness}/current/scripts/teammate_reaper.py) 와 같음(복사본·다른 링크·worktree 사본 불허)
+    #   · 리다이렉트·; · & · | · 명령치환·백틱·괄호·따옴표·글롭·개행 없음. 다른 모드(--orphans·--self-done)는 이 함수를 지나 기존 차단을 그대로 받는다.
+    _gf_reaper_teamless_exempt() {  # 반환 0 = 허용(호출부가 exit 0), 1 = 예외 아님
+      [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] || return 1
+      [[ -z "${PIPELINE_UUID:-}" ]] || return 1
+      if declare -F _r3_is_team >/dev/null 2>&1 && _r3_is_team; then return 1; fi
+      local _rt_sid _rt_cmd _rt_env _rt_canon _rt_real _rt_i _rt_apply=0 _rt_grace=0 _rt_a
+      local -a _rt_t=()
+      _rt_sid=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null || echo "")
+      [[ "$_rt_sid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+      _rt_env=$(echo "$INPUT" | jq -r '[.tool_input.env, .tool_input.environ, .tool_input.environment] | map(select(. != null and . != {} and . != "")) | length' 2>/dev/null || echo 1)
+      [[ "$_rt_env" == "0" ]] || return 1
+      _rt_cmd=$(echo "$INPUT" | jq -r '[.tool_input.command, .tool_input.cmd] | map(select(type == "string"))[0] // empty' 2>/dev/null || echo "")
+      [[ -n "$_rt_cmd" ]] || return 1
+      # 명령 선두의 `python3 -B $HOME/` 리터럴만 실제 HOME 으로 바꾼다(hook 은 셸 전개 전 문자열을 본다). 그 밖의 `$` 는 아래 case 가 그대로 거부한다.
+      local _rt_pre='python3 -B $HOME/'
+      if [[ "$_rt_cmd" == "$_rt_pre"* && "$HOME" == /* ]]; then
+        _rt_cmd="python3 -B ${HOME}/${_rt_cmd#"$_rt_pre"}"
+      fi
+      case "$_rt_cmd" in
+        *$'\n'*|*$'\r'*|*';'*|*'&'*|*'|'*|*'<'*|*'>'*|*'$'*|*'`'*|*'('*|*')'*|*'\'*|*'"'*|*"'"*|*'*'*|*'?'*|*'['*|*']'*|*'{'*|*'}'*|*'!'*|*'#'*|*'~'*) return 1 ;;
+      esac
+      read -r -a _rt_t <<< "$_rt_cmd"
+      (( ${#_rt_t[@]} >= 6 )) || return 1
+      [[ "${_rt_t[0]}" == "python3" && "${_rt_t[1]}" == "-B" && "${_rt_t[3]}" == "--teamless" && "${_rt_t[4]}" == "--uuid" && "${_rt_t[5]}" == "$_rt_sid" ]] || return 1
+      [[ "${_rt_t[2]}" == /* && "${_rt_t[2]##*/}" == "teammate_reaper.py" ]] || return 1
+      _rt_real=$(realpath -- "${_rt_t[2]}" 2>/dev/null) || return 1
+      _rt_canon=$(realpath -- "${HARNESS_HOME:-$HOME/.harness}/current/scripts/teammate_reaper.py" 2>/dev/null) || return 1
+      [[ -n "$_rt_real" && "$_rt_real" == "$_rt_canon" ]] || return 1
+      _rt_i=6
+      while (( _rt_i < ${#_rt_t[@]} )); do
+        _rt_a="${_rt_t[$_rt_i]}"
+        if [[ "$_rt_a" == "--apply" && "$_rt_apply" == 0 ]]; then
+          _rt_apply=1
+        elif [[ "$_rt_a" == "--teamless-grace-min" && "$_rt_grace" == 0 && "${_rt_t[$((_rt_i + 1))]:-}" =~ ^[0-9]{1,4}$ ]]; then
+          _rt_grace=1; _rt_i=$((_rt_i + 1))
+        else
+          return 1
+        fi
+        _rt_i=$((_rt_i + 1))
+      done
+      mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${_rt_sid}/logs" 2>/dev/null || true
+      printf '%s PASS state=%s apply=%s\n' "$(date -Iseconds)" "${_STATE:-}" "$_rt_apply" >> "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${_rt_sid}/logs/reaper_teamless_pass.log" 2>/dev/null || true
+      return 0
+    }
+    if _gf_reaper_teamless_exempt; then
+      exit 0
+    fi
+    # [D-62 C7-92 2026-11-27] 메인이 어느 상태든 자기 세션 작업 현황판(otodo 출력기, 읽기 전용)을 실행하는 한 가지 꼴만 연다.
+    #   사용자 지시 "otodo 가 dev 뿐만 아니라 모든 단계에도 실행되게 가드 고쳐라". IDLE·FINISH 는 위에서 이미 통과하고 여기서는 PLAN(OK 포함)·DEV·TEST·DONE 을 연다.
+    #   조건(모두 참): bash_exec · 메인(PIPELINE_UUID 없음·팀원 계보 아님) · env 인자 없음 · 명령이 정확히
+    #   `python3 -B <경로>/otodo.py --uuid <자기 session_id>` 5토큰(선두 `python3 -B $HOME/` 리터럴만 실제 HOME 으로 바꿔 판정)
+    #   · 리다이렉트·; · & · | · 명령치환·백틱·괄호·따옴표·글롭·개행·$ 없음
+    #   · <경로>/otodo.py 의 실경로가 ① 하네스 홈(_HH_ROOTS 각 루트)/skills/otodo/scripts/otodo.py 의 실경로이거나
+    #     ② AI 원본(hp_ai_root, 없으면 자기 hooks 위치가 <루트>/.claude/hooks 일 때 그 루트)의 <AI 원본>/.claude/skills/otodo/scripts/otodo.py
+    #        또는 src/plugins/harness/skills/otodo/scripts/otodo.py(BR 뒤 개발 원본) 실경로이고, 하네스 홈 판과 바이트가 같을 때만(하네스 홈 판이 없으면 열지 않는다 — C7 H1).
+    #        (원본 작업 사본이 배포 판과 다르면 열지 않는다 — 그때는 하네스 홈 경로로 실행한다.)
+    #   worktree 사본·복사본·다른 이름 스크립트·추가 인자·다른 UUID·env 앞붙이는 이 함수를 지나 아래 기존 차단을 그대로 받는다. 팀원 규칙은 무변경이다.
+    _gf_otodo_exempt() {  # 반환 0 = 허용(호출부가 exit 0), 1 = 예외 아님
+      [[ "$TOOL_NAME" == "mcp__oio__bash_exec" ]] || return 1
+      [[ -z "${PIPELINE_UUID:-}" ]] || return 1
+      if declare -F _r3_is_team >/dev/null 2>&1 && _r3_is_team; then return 1; fi
+      local _od_sid _od_cmd _od_env _od_real _od_hh="" _od_a="" _od_hd _od_r _od_c _od_ok=0
+      local -a _od_t=()
+      _od_sid=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null || echo "")
+      [[ "$_od_sid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+      _od_env=$(echo "$INPUT" | jq -r '[.tool_input.env, .tool_input.environ, .tool_input.environment] | map(select(. != null and . != {} and . != "")) | length' 2>/dev/null || echo 1)
+      [[ "$_od_env" == "0" ]] || return 1
+      _od_cmd=$(echo "$INPUT" | jq -r '[.tool_input.command, .tool_input.cmd] | map(select(type == "string"))[0] // empty' 2>/dev/null || echo "")
+      [[ -n "$_od_cmd" ]] || return 1
+      local _od_pre='python3 -B $HOME/'
+      if [[ "$_od_cmd" == "$_od_pre"* && "$HOME" == /* ]]; then
+        _od_cmd="python3 -B ${HOME}/${_od_cmd#"$_od_pre"}"
+      fi
+      case "$_od_cmd" in
+        *$'\n'*|*$'\r'*|*$'\t'*|*';'*|*'&'*|*'|'*|*'<'*|*'>'*|*'$'*|*'`'*|*'('*|*')'*|*'\'*|*'"'*|*"'"*|*'*'*|*'?'*|*'['*|*']'*|*'{'*|*'}'*|*'!'*|*'#'*|*'~'*|*'='*) return 1 ;;
+      esac
+      read -r -a _od_t <<< "$_od_cmd"
+      (( ${#_od_t[@]} == 5 )) || return 1
+      [[ "${_od_t[0]}" == "python3" && "${_od_t[1]}" == "-B" && "${_od_t[3]}" == "--uuid" && "${_od_t[4]}" == "$_od_sid" ]] || return 1
+      [[ "${_od_t[2]}" == /* && "${_od_t[2]##*/}" == "otodo.py" ]] || return 1
+      _od_real=$(realpath -e -- "${_od_t[2]}" 2>/dev/null) || return 1
+      [[ -n "$_od_real" && -f "$_od_real" ]] || return 1
+      declare -F _hh_roots_init >/dev/null 2>&1 && _hh_roots_init
+      while IFS= read -r _od_r; do
+        [[ -n "$_od_r" ]] || continue
+        _od_c=$(realpath -e -- "$_od_r/skills/otodo/scripts/otodo.py" 2>/dev/null) || continue
+        [[ -n "$_od_c" ]] || continue
+        [[ -z "$_od_hh" ]] && _od_hh="$_od_c"
+        [[ "$_od_real" == "$_od_c" ]] && _od_ok=1
+      done <<< "${_HH_ROOTS:-}"
+      if [[ "$_od_ok" == 0 ]]; then
+        declare -F hp_ai_root >/dev/null 2>&1 && hp_ai_root -v _od_a 2>/dev/null
+        if [[ -z "$_od_a" ]]; then
+          _od_hd=$(realpath -m -- "${BASH_SOURCE[0]%/*}" 2>/dev/null)
+          [[ "$_od_hd" == */.claude/hooks ]] && _od_a="${_od_hd%/.claude/hooks}"
+        fi
+        if [[ "$_od_a" == /* ]]; then
+          for _od_c in "$_od_a/.claude/skills/otodo/scripts/otodo.py" "$_od_a/src/plugins/harness/skills/otodo/scripts/otodo.py"; do
+            _od_c=$(realpath -e -- "$_od_c" 2>/dev/null) || continue
+            # [C7 H1] 하네스 홈 판이 없으면(_od_hh 빈값) 바이트 동일을 증명할 수 없어 열지 않는다 — cmp 필수
+            if [[ -n "$_od_c" && "$_od_real" == "$_od_c" && -n "$_od_hh" ]] && cmp -s -- "$_od_real" "$_od_hh"; then
+              _od_ok=1; break
+            fi
+          done
+        fi
+      fi
+      [[ "$_od_ok" == 1 ]] || return 1
+      mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${_od_sid}/logs" 2>/dev/null || true
+      printf '%s PASS state=%s path=%s\n' "$(date -Iseconds)" "${_STATE:-}" "$_od_real" >> "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${_od_sid}/logs/otodo_any_stage_pass.log" 2>/dev/null || true
+      return 0
+    }
+    if _gf_otodo_exempt; then
       exit 0
     fi
     # 파이프라인 활성(PLAN/DEV/TEST/DONE) → 메인 차단 (FINISH는 위에서 이미 exit 0)

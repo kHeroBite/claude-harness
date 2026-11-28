@@ -16,7 +16,9 @@ set -uo pipefail
 
 {
   # 비상 차단 스위치
-  [ -f "$(dirname "$0")/DISABLE_OBSERVATION_GUARD" ] && exit 0
+  [ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+  _HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_OBSERVATION_GUARD "self:$(dirname "$0")" 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="$(dirname "$0")/DISABLE_OBSERVATION_GUARD"
+  [ -f "$_HP_SW1" ] && exit 0
 
   command -v jq >/dev/null 2>&1 || exit 0
 

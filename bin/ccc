@@ -26,6 +26,12 @@ else
 fi
 ROLE_LIB="${ROLE_LIB:-${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/role_lib.py}"
 export ROLE_LIB
+# [B8] 세션별 명부(<하네스 홈>/ledger/*.jsonl) 읽기 — 이중 기록 기간에는 옛 목록(role_lib resume-list)과 대조한다.
+#   CCC_SOURCE=auto(기본: 옛 목록 우선, 옛 목록이 비면 명부) | old(옛 목록만) | ledger(명부만, 대조 PASS 뒤 전환용)
+#   ccc --ledger-check : 이 프로젝트의 두 목록을 대조해 "LEDGER_CHECK both=… MISMATCH=…" 1줄(불일치 있으면 rc=1)
+LEDGER_LIB="${LEDGER_LIB:-$(dirname "$ROLE_LIB")/ledger.py}"
+CCC_SOURCE="${CCC_SOURCE:-auto}"
+LEDGER_CHECK=0
 PROFILES_ROOT="${CLAUDE_PROFILES_ROOT:-$HOME/.claude-profiles}"
 
 mapfile -t PROFILES < <(
@@ -69,6 +75,7 @@ while (( _i < ${#_args[@]} )); do
             _i=$((_i + 1)); PROJECT_ARG="${_args[$_i]:-}"
             [[ -z "$PROJECT_ARG" ]] && { echo "❌ --project 뒤에 프로젝트 이름이 없습니다." >&2; exit 1; } ;;
         --continue) ;;  # 옛 습관 호환: 인자 없는 ccc 와 같다
+        --ledger-check) LEDGER_CHECK=1 ;;
         *) _POS+=("${_args[$_i]}") ;;
     esac
     _i=$((_i + 1))
@@ -188,9 +195,90 @@ _conv_recv() {
     if [[ -n "$n" && "$n" -gt 0 ]]; then echo "📥 다른 머신 대화 ${n}건 수신 — 재개 목록에서 확인"; fi
     return 0
 }
-_conv_recv
+[[ "$LEDGER_CHECK" -eq 1 ]] || _conv_recv
 # 출력 행: sid<TAB>value<TAB>display<TAB>profile<TAB>topic<TAB>시각(MM-DD HH:MM)
 _candidates() {
+    # $1=롤 값(빈 값 가능) $2=계정(빈 값 가능) $3=limit — CCC_SOURCE 에 따라 옛 목록·명부를 고른다
+    local rows=""
+    case "$CCC_SOURCE" in
+        ledger) _candidates_ledger "$@"; return 0 ;;
+        old) _candidates_old "$@"; return 0 ;;
+    esac
+    rows=$(_candidates_old "$@")
+    if [[ -n "$rows" ]]; then printf '%s\n' "$rows"; return 0; fi
+    _candidates_ledger "$@"
+}
+
+# [B8] 명부 행(이 작업 위치 project_path 의 세션) → 같은 TSV. 롤 값은 role[:area][#agent], 롤 지정 시 그 롤 계열만, 롤마다 최신 1개.
+_ledger_tsv() {
+    # $1=롤 값(빈 값 가능) $2=limit  — stdout TSV(시각 내림차순)
+    [[ -f "$LEDGER_LIB" ]] || return 0
+    python3 -B "$LEDGER_LIB" read ${CCC_LEDGER_HOME:+--home "$CCC_LEDGER_HOME"} 2>/dev/null | python3 -B -c '
+import json, sys, datetime
+want, lim, wd = sys.argv[1], int(sys.argv[2] or 9), sys.argv[3]
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    rows = []
+def val(r):
+    v = r.get("role") or ""
+    if v and r.get("area"): v += ":" + r["area"]
+    if v and r.get("agent"): v += "#" + r["agent"]
+    return v
+seen, n = set(), 0
+for r in rows:
+    if r.get("project_path") != wd:
+        continue
+    v = val(r)
+    if not v:
+        continue
+    if want and v != want and v.split("#")[0] != want and v.split(":")[0].split("#")[0] != want:
+        continue
+    if v in seen:
+        continue
+    seen.add(v)
+    t = r.get("ts", "")
+    try:
+        t = datetime.datetime.fromisoformat(t).strftime("%m-%d %H:%M")
+    except Exception:
+        pass
+    print("\t".join(" ".join(str(x or "").split()) for x in (r.get("sid"), v, v, "", "", t)))
+    n += 1
+    if n >= lim:
+        break
+' "$1" "${2:-9}" "$WORK_DIR"
+}
+
+_candidates_ledger() {
+    # $1=롤 값 $2=계정(명부에는 계정이 없어 무시) $3=limit
+    _ledger_tsv "${1:-}" "${3:-9}"
+}
+
+# [B8] 이중 기록 대조 — 두 목록에 모두 있는 세션의 롤 값이 다르면 불일치. 한쪽에만 있는 세션은 셈만 한다(전환 전 옛 세션·명부 이전 세션).
+_ledger_check() {
+    local old led
+    old=$(CCC_SOURCE=old _candidates_old "" "" 200)
+    led=$(_ledger_tsv "" 200)
+    python3 -B -c '
+import sys
+def rows(s):
+    d = {}
+    for ln in s.splitlines():
+        f = ln.split("\t")
+        if len(f) >= 2 and f[0]:
+            d.setdefault(f[0], f[1])
+    return d
+o, l = rows(sys.argv[1]), rows(sys.argv[2])
+both = set(o) & set(l)
+mis = sorted(s for s in both if o[s] != l[s])
+print("LEDGER_CHECK both=%d only_old=%d only_ledger=%d MISMATCH=%d" % (len(both), len(set(o) - both), len(set(l) - both), len(mis)))
+for s in mis:
+    print("  불일치 %s… 옛=%s 명부=%s" % (s[:8], o[s], l[s]))
+sys.exit(1 if mis else 0)
+' "$old" "$led"
+}
+
+_candidates_old() {
     # $1=롤 값(빈 값 가능) $2=계정(빈 값 가능) $3=limit
     [[ -f "$ROLE_LIB" && -n "$PROJECT" ]] || return 0
     local -a q=(resume-list --project "$PROJECT" --per-role --json --limit "${3:-9}")
@@ -248,6 +336,13 @@ _resume_pick() {
 }
 
 # ─── 분기 ───
+# 0) [B8] 명부 대조만 하고 끝낸다(재개하지 않음)
+if [[ "$LEDGER_CHECK" -eq 1 ]]; then
+    _lc_rc=0
+    _ledger_check || _lc_rc=$?
+    exit "$_lc_rc"
+fi
+
 # 1) 롤 지정(계정 유무 무관): 그 롤의 최신 세션
 if [[ -n "$ROLE_VALUE" ]]; then
     row=""

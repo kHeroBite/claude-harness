@@ -20,6 +20,13 @@
 # 경로 기준: 이 스크립트 위치(<hooks>/lib) 고정. 보관소 고정본(<hooks>/backup/guard_promote/store/<sha256>)으로 실행되면
 #   hooks 를 보관소 디렉터리의 3단계 위로 잡는다(승격기 변조 시 탈출구 — restore|verify|status 만 허용).
 #   환경변수·인자로 등록부·대상 경로를 바꾸는 수단은 두지 않는다.
+#   [harness-home M3 2026-11-26, ADR-092] 하네스 홈 정본 전환 분기(legacy 는 무변경):
+#     · 판 트리(release — 해석 모듈 harness_paths.sh 의 hp_mode=release)에서 실행되면 로그·보관소를 해석 모듈 값
+#       (<홈>/logs/guard_promote · <홈>/backup/guard_promote)으로 쓰고 verify|status 만 허용한다(그 밖 REFUSE release_tree).
+#     · 보관소 고정본이 하네스 홈 보관소(3단 위에 releases/ 가 있고 등록부가 없다)에 있을 때만 hooks 를 포인터 파일
+#       $HOME/.config/claude-harness/ai_root(첫 줄 = AI 원본 절대경로)의 <AI>/.claude/hooks 로 잡는다
+#       (위 '환경변수로 경로를 바꾸는 수단 없음' 의 유일한 예외 — HOME 이 포인터 위치를 정한다. 한계로 남긴다).
+#     · 그 밖(AI 원본·worktree·/tmp 사본 트리, 그 안의 보관소 고정본)은 종전처럼 자기 위치 기준이다(고정본은 dirname 3단).
 #   대상 추가는 register 하나뿐이다(추가 전용 — 신뢰 루트를 약하게 하지 않는 조건):
 #     · 등록부에 없는 id 만(덮어쓰기·수정·삭제 불가). 기존 항목의 min_pass 는 promote 의 상향(max)으로만 바뀐다.
 #     · live·test 는 hooks 트리 안의 일반 파일만 — 절대경로·..·숨김 구간·심볼릭 링크(파일·중간 디렉터리)·하드 링크
@@ -51,9 +58,25 @@ set -u
 
 SELF=$(readlink -f "$0")
 FROM_STORE=0
+_GP_MODE=legacy   # [harness-home M3 2026-11-26] legacy | release(판 트리 실행 — 아래 해석 모듈 분기에서 정한다)
 _gp_b=${SELF##*/}; _gp_d=$(dirname "$SELF")
 if [[ "$_gp_b" =~ ^[0-9a-f]{64}$ ]] && [[ "$_gp_d" == */backup/guard_promote/store ]]; then
   FROM_STORE=1; HOOK_DIR=$(dirname "$(dirname "$(dirname "$_gp_d")")")
+  if [ -d "$HOOK_DIR/releases" ] && [ ! -e "$HOOK_DIR/lib/guard_promote.json" ]; then   # [harness-home M3 2026-11-26] 하네스 홈 보관소 고정본 — 포인터로 hooks
+    _gp_p="$HOME/.config/claude-harness/ai_root"; _gp_ai=""
+    if [ -f "$_gp_p" ] && [ ! -L "$_gp_p" ] && [ -O "$_gp_p" ]; then IFS= read -r _gp_ai < "$_gp_p" || :; fi
+    case "$_gp_ai" in
+      /*) case "$_gp_ai/" in */../*|*/./*) _gp_ai="" ;; esac ;;
+      *) _gp_ai="" ;;
+    esac
+    _gp_ai="${_gp_ai%/}"
+    if [ -z "$_gp_ai" ] || [ ! -f "$_gp_ai/.claude/hooks/lib/guard_promote.json" ]; then
+      echo "REFUSE no_pointer 하네스 홈 보관소 고정본은 포인터($_gp_p)의 AI 원본 hooks 를 대상으로 한다 — 포인터가 없거나 그 자리에 등록부가 없다"
+      exit 1
+    fi
+    HOOK_DIR="$_gp_ai/.claude/hooks"
+    unset _gp_p _gp_ai
+  fi
 else
   HOOK_DIR=$(dirname "$(dirname "$SELF")")
 fi
@@ -61,6 +84,18 @@ REG_REL="lib/guard_promote.json"
 REG="$HOOK_DIR/$REG_REL"
 LOGD="$HOOK_DIR/logs"
 BKD="$HOOK_DIR/backup/guard_promote"
+# [harness-home M3 2026-11-26] 판 트리(release)에서 실행되면 로그·보관소를 해석 모듈 값으로 바꾼다. legacy 는 위 리터럴 그대로다
+#   (해석 모듈의 legacy 값에 기대지 않는다 — 동치 보장). 해석 모듈이 없거나 hp_mode 가 실패하면 legacy 로 둔다(복구 경로 보존).
+if [ "$FROM_STORE" = 0 ] && [ -f "$HOOK_DIR/lib/harness_paths.sh" ] && . "$HOOK_DIR/lib/harness_paths.sh" 2>/dev/null; then
+  hp_mode -v _GP_MODE 2>/dev/null || _GP_MODE=legacy
+  if [ "$_GP_MODE" = release ]; then
+    if ! { hp_logs_dir -v LOGD guard_promote 2>/dev/null && hp_gp_store -v BKD 2>/dev/null && [ -n "$LOGD" ] && [ -n "$BKD" ]; }; then
+      echo "REFUSE harness_paths_failed 판 트리에서 로그·보관소 위치를 정하지 못했다"; exit 1
+    fi
+  else
+    _GP_MODE=legacy
+  fi
+fi
 STORE="$BKD/store"
 JOURNAL="$LOGD/guard_promote.journal"
 FP="$LOGD/guard_promote.fp"
@@ -997,6 +1032,9 @@ cmd_register() {  # 추가 전용 — 새 id 를 현재 live·test 로 핀한다
 
 if [ "$FROM_STORE" = 1 ]; then
   case "${1:-}" in restore|verify|status) ;; *) refuse bad_args "보관소 고정본 실행은 restore|verify|status 만 허용";; esac
+fi
+if [ "$_GP_MODE" = release ]; then   # [harness-home M3 2026-11-26] 판 트리 승격기는 읽기만 — 교체는 AI 원본에서 promote 후 배포한다
+  case "${1:-}" in verify|status) ;; *) refuse release_tree "판 트리($HOOK_DIR)에서는 ${1:-?} 을 실행하지 않는다 — AI 원본 hooks 의 승격기로 실행한 뒤 배포기로 내보낸다";; esac
 fi
 # L-1479: worktree 사본(<루트>/.claude/worktrees/<이름>/ 아래)에서 쓰기 명령을 실행하면 그 사본의 등록부·regsha·지문만 바뀌고
 #   병합 뒤 live 의 regsha·지문과 어긋난다. promote·register·init 은 거부하고 live 경로를 안내한다.

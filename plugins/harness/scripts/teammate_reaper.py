@@ -12,6 +12,21 @@
                    3) 팀원 경과시간 ≥ --orphan-grace-min 분
                  리더 사망 확정 외의 조건(done·장기 실행)으로는 kill 하지 않는다. 타 세션 session-env 는 읽지 않는다.
 
+--teamless      자기 세션(--uuid) 팀원 중 팀 config 가 없거나 멤버에 등재되지 않은(SendMessage·TaskStop 불가) 고아만 종료한다.
+                 is_self_mate(parent==uuid 그리고 agent-id 끝 @session-<uuid 앞 8자) 이고 --agent-id 가 있는 프로세스만 본다.
+                 teams 위치는 대상 프로세스 /proc/<pid>/environ 의 CLAUDE_CONFIG_DIR 아래 teams 로 정한다. environ 판독 불가·
+                 CLAUDE_CONFIG_DIR 부재·teams 폴더 없음·리드(--lead-config-dir 또는 호출 측 CLAUDE_CONFIG_DIR)와 위치 불일치·
+                 config 판독 실패는 후보에서 제외한다(fail-safe). 경과 ≥ --teamless-grace-min 분(기본 2) 만 대상이다.
+                 agent_keep·no_kill 은 연락 불가 고아에게 면제 근거가 아니므로 무시하고 사실을 기록한다.
+                 프로필 전환(대상 teams 가 리드와 다른 위치)은 위 '위치 불일치 제외' 대신 다음으로 판정한다. 같은 프로필이면 판정 불변이다.
+                   L  자기 uid 의 --agent-id 없는 claude(cas 래퍼 제외) environ 의 CLAUDE_CONFIG_DIR(빈 값·부재는 HOME/.claude,
+                      상대경로·HOME 도 없음·environ 판독 권한 실패는 판독 불가) 가 대상 프로필과 같으면 제외(옛 창이 살아 있음, 사유에 pid 와 할 일)
+                   F  대상 프로필 또는 teams 폴더가 없고 L 이 0개이며 현재 리드 팀에 같은 이름 등재가 없으면 고아
+                   P1~P4 폴더가 있으면 옛 팀 config(일반 파일·자기 uid)·leadSessionId·leadProcess(pid·procStart·pidSpace)·
+                      그 pid 의 생존+starttime 일치(문자열 비교) 를 모두 확인하고 하나라도 불확실·생존이면 제외
+                   P5 현재 리드 팀 config 에 같은 이름이 있으면 tmuxPaneId 와 대상 TMUX_PANE 이 둘 다 있고 다를 때만 통과
+                 텍스트 출력(--json 아님)은 요약 줄 뒤에 항목마다 '  - 이름 pid=N [action]: 사유' 1줄(최대 30)을 낸다.
+
 --apply 가 없으면 dry-run 이다(프로세스에 신호를 보내지 않는다). 관측 기록(logs/teammate_reaper_*.json)·로그만 쓴다.
 kill 직전 /proc/<pid>/stat starttime 과 cmdline 을 다시 대조해 PID 재사용을 막는다. SIGTERM → 5초 → 생존분 SIGKILL.
 쓰기 경로: 자기 session-env/<uuid>/logs/ 와 ~/.claude/logs/ 뿐.
@@ -491,6 +506,209 @@ def run_orphans(args, procs, mates, out):
     return 0
 
 
+# ─────────────────────────── 모드: teamless ───────────────────────────
+PF_NS_RE = re.compile(r"pid:\[[0-9]+\]")
+PF_LIVE_HINT = "그 창을 닫거나 그 창에서 정리"
+
+
+def _pf_read_environ(pid):
+    """(environ dict|None, 상태 ok|gone|denied). 사라진 프로세스는 gone, 그 밖의 판독 실패는 denied."""
+    try:
+        with open("/proc/%d/environ" % pid, "rb") as f:
+            raw = f.read()
+    except (FileNotFoundError, ProcessLookupError):
+        return None, "gone"
+    except OSError:
+        return None, "denied"
+    env = {}
+    for kv in raw.split(b"\0"):
+        if b"=" in kv:
+            k, v = kv.split(b"=", 1)
+            env[k.decode("utf-8", "replace")] = v.decode("utf-8", "replace")
+    return env, "ok"
+
+
+def _pf_cand_profile(env):
+    """리드 후보의 프로필 폴더 realpath. 변수 빈 값·부재는 HOME/.claude. 상대경로·HOME 도 없음은 None(판독 불가)."""
+    v = env.get("CLAUDE_CONFIG_DIR", "")
+    if v:
+        return os.path.realpath(v) if v.startswith("/") else None
+    h = env.get("HOME", "")
+    if h.startswith("/"):
+        return os.path.realpath(os.path.join(h, ".claude"))
+    return None
+
+
+def _pf_lead_live(procs, prof):
+    """(대상 프로필과 같은 리드 후보 pid 목록, 판독 불가 후보 유무). 후보 = --agent-id 없는 claude. cas 래퍼는 세지 않는다."""
+    matched, unknown = [], False
+    for pid in sorted(procs):
+        args = procs[pid]["args"]
+        if "--agent-id" in args or any(a.startswith("--agent-id=") for a in args):
+            continue
+        if not is_claude(pid, args):
+            continue
+        env, st = _pf_read_environ(pid)
+        if st == "gone":
+            continue
+        if st != "ok":
+            unknown = True
+            continue
+        p = _pf_cand_profile(env)
+        if p is None:
+            unknown = True
+        elif p == prof:
+            matched.append(pid)
+    return matched, unknown
+
+
+def _pf_current_team_ok(m, name, lead_teams, team):
+    """P5. (통과 여부, 제외 사유)."""
+    cp = os.path.join(lead_teams, team, "config.json")
+    if not os.path.exists(cp):
+        return True, ""
+    data = load_json(cp, None)
+    if not isinstance(data, dict):
+        return False, "현재 리드 팀 config 판독 실패(불확실)"
+    ent = None
+    for mem in data.get("members") or []:
+        if isinstance(mem, dict) and mem.get("name") == name:
+            ent = mem
+            break
+    if ent is None:
+        return True, ""
+    cfg_pane = ent.get("tmuxPaneId")
+    my_pane = proc_environ(m["pid"]).get("TMUX_PANE", "")
+    if isinstance(cfg_pane, str) and cfg_pane and my_pane and cfg_pane != my_pane:
+        return True, ""
+    return False, "현재 리드 팀에 같은 이름 등재(불확실)"
+
+
+def _profile_switch_verdict(m, name, cfg, tdir, lead_teams, team, procs, uuid):
+    """대상 teams 가 리드와 다른 위치일 때의 판정(L·F·P1~P5). (고아 여부, 사유)."""
+    prof = os.path.realpath(cfg)
+    matched, unknown = _pf_lead_live(procs, prof)
+    if matched:
+        extra = " 외 %d개" % (len(matched) - 1) if len(matched) > 1 else ""
+        return False, "옛 프로필 리드 pid %d%s 생존 — %s" % (matched[0], extra, PF_LIVE_HINT)
+    if unknown:
+        return False, "리드 후보 프로세스 환경 판독 불가(불확실)"
+    if not (os.path.isdir(prof) and os.path.isdir(tdir)):
+        ok, why = _pf_current_team_ok(m, name, lead_teams, team)
+        if not ok:
+            return False, why
+        return True, "프로필 전환 고아(옛 프로필 폴더 없음·옛 리드 프로세스 0)"
+    cp = os.path.join(tdir, team, "config.json")
+    data = None
+    if os.path.isfile(cp) and not os.path.islink(cp):
+        try:
+            if os.stat(cp).st_uid == os.getuid():
+                data = load_json(cp, None)
+        except OSError:
+            data = None
+    if not isinstance(data, dict):
+        return False, "옛 프로필 팀 config 없음/판독 실패(불확실)"
+    if data.get("leadSessionId") != uuid:
+        return False, "옛 프로필 팀 리드 세션 불일치(불확실)"
+    lp = data.get("leadProcess")
+    lpid = lp.get("pid") if isinstance(lp, dict) else None
+    pstart = lp.get("procStart") if isinstance(lp, dict) else None
+    pspace = lp.get("pidSpace") if isinstance(lp, dict) else None
+    if (not isinstance(lpid, int) or isinstance(lpid, bool) or lpid <= 0
+            or pstart is None or not str(pstart).strip()):
+        return False, "옛 팀 리드 프로세스 정보 불명(불확실)"
+    if pspace not in (None, ""):
+        mm = PF_NS_RE.search(pspace) if isinstance(pspace, str) else None
+        try:
+            my_ns = os.readlink("/proc/self/ns/pid")
+        except OSError:
+            my_ns = ""
+        if not mm or mm.group(0) != my_ns:
+            return False, "옛 팀 리드 프로세스 정보 불명(불확실)"
+    if os.path.isdir("/proc/%d" % lpid):
+        st = proc_starttime(lpid)
+        if st is None:
+            return False, "옛 팀 리드 시작 시각 판독 불가(불확실)"
+        if str(st) == str(pstart).strip():
+            return False, "옛 팀 리드 pid %d 생존(config) — %s" % (lpid, PF_LIVE_HINT)
+    ok, why = _pf_current_team_ok(m, name, lead_teams, team)
+    if not ok:
+        return False, why
+    return True, "프로필 전환 고아(옛 리드 종료·현재 팀 미연결)"
+
+
+def _teamless_verdict(m, name, lead_teams, team, procs=None, uuid=""):
+    """(고아 여부, 사유). 불확실하면 (False, 사유 '…(불확실)')."""
+    cfg = proc_environ(m["pid"]).get("CLAUDE_CONFIG_DIR", "")
+    if not cfg.startswith("/"):
+        return False, "대상 environ 에서 CLAUDE_CONFIG_DIR 를 읽지 못함(불확실)"
+    tdir = os.path.realpath(os.path.join(cfg, "teams"))
+    if tdir != lead_teams:
+        return _profile_switch_verdict(m, name, cfg, tdir, lead_teams, team, procs or {}, uuid)
+    if not os.path.isdir(tdir):
+        return False, "대상 teams 폴더 없음(불확실)"
+    cp = os.path.join(tdir, team, "config.json")
+    if not os.path.exists(cp):
+        return True, "팀 config 없음"
+    data = load_json(cp, None)
+    if not isinstance(data, dict):
+        return False, "팀 config 판독 실패(불확실)"
+    names = set()
+    for mem in data.get("members") or []:
+        if isinstance(mem, dict) and isinstance(mem.get("name"), str):
+            names.add(mem["name"])
+    if name in names:
+        return False, "팀 config 에 등재"
+    return True, "팀 config 에 멤버 미등재"
+
+
+def run_teamless(args, procs, mates, out):
+    res = {"items": [], "targets": 0, "fail_closed": ""}
+    out["teamless"] = res
+    lead = args.lead_config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or ""
+    if not lead.startswith("/"):
+        res["fail_closed"] = "리드 CLAUDE_CONFIG_DIR 불명(판정 중단)"
+        return 1
+    lead_teams = os.path.realpath(os.path.join(lead, "teams"))
+    team = "session-" + args.uuid[:8]
+    sdir = session_dir(args)
+    log_path = os.path.join(sdir, "logs", "teammate_reaper.log")
+    grace = max(0, args.teamless_grace_min) * 60
+    now = time.time()
+    targets = []
+    for m in mates:
+        if not is_self_mate(m, args.uuid):
+            continue
+        name = m["agent_id"].rsplit("@", 1)[0]
+        it = {"pid": m["pid"], "name": name, "action": "none"}
+        res["items"].append(it)
+        if not NAME_RE.fullmatch(name) or name == "team-lead":
+            it["reason"] = "이름 부적합(제외)"
+            continue
+        orphan, why = _teamless_verdict(m, name, lead_teams, team, procs=procs, uuid=args.uuid)
+        it["reason"] = why
+        if not orphan:
+            continue
+        if m["etimes"] is None or m["etimes"] < grace:
+            it["reason"] = "유예 미달(%s초 < %d분)" % (m["etimes"], args.teamless_grace_min)
+            continue
+        if keep_ok(sdir, name, now) or no_kill(sdir, name):
+            it["ignored_keep"] = True
+            if args.apply:
+                append_log(log_path, "NOTE name=%s agent_keep/no_kill 은 연락 불가 고아에게 면제 근거가 아님(무시)" % name)
+        it["action"] = "kill" if args.apply else "would_kill"
+        it["reason"] = "연락 불가 고아(%s)" % why
+        m["reason"] = "teamless " + it["reason"]
+        targets.append(m)
+    res["targets"] = len(targets)
+    if args.apply and targets:
+        r = terminate(targets, log_path)
+        for it in res["items"]:
+            if it["pid"] in r:
+                it["result"] = r[it["pid"]]
+    return 0
+
+
 # ─────────────────────────── 출력 ───────────────────────────
 def summary_lines(out):
     lines = []
@@ -511,20 +729,45 @@ def summary_lines(out):
                 mode, len(orp["items"]), orp["targets"], unk,
                 ", ".join("%s@%s(%s)" % (i["name"], i["parent"], i.get("result", i["action"]))
                           for i in orp["items"] if i["action"] != "none") or "종료 없음"))
+    tl = out.get("teamless")
+    if tl is not None:
+        if tl["fail_closed"]:
+            lines.append("[teamless/%s] fail-closed: %s (종료 0)" % (mode, tl["fail_closed"]))
+        else:
+            lines.append("[teamless/%s] 자기 팀원 %d · 연락 불가 고아 %d · %s" % (
+                mode, len(tl["items"]), tl["targets"],
+                ", ".join("%s(%s)" % (i["name"], i.get("result", i["action"]))
+                          for i in tl["items"] if i["action"] != "none") or "종료 없음"))
     for e in out["errors"][:2]:
         lines.append("[오류] %s" % e)
     return lines[:5]
+
+
+def item_lines(out, limit=30):
+    """--teamless 항목별 판정 사유 1줄('  - 이름 pid=N [action]: 사유'). 최대 limit 줄, 넘으면 '… 외 N개'."""
+    tl = out.get("teamless")
+    if not tl or tl.get("fail_closed"):
+        return []
+    items = tl.get("items") or []
+    lines = ["  - %s pid=%s [%s]: %s" % (i.get("name"), i.get("pid"), i.get("action"), i.get("reason", ""))
+             for i in items[:limit]]
+    if len(items) > limit:
+        lines.append("  … 외 %d개" % (len(items) - limit))
+    return lines
 
 
 def build_parser():
     p = argparse.ArgumentParser(description="팀원 프로세스 정리기(dry-run 기본)")
     p.add_argument("--self-done", action="store_true")
     p.add_argument("--orphans", action="store_true")
+    p.add_argument("--teamless", action="store_true")
     p.add_argument("--apply", action="store_true")
     p.add_argument("--uuid", default="")
     p.add_argument("--session-dir", default="")
     p.add_argument("--done-min", type=int, default=10)
     p.add_argument("--orphan-grace-min", type=int, default=15)
+    p.add_argument("--teamless-grace-min", type=int, default=2)
+    p.add_argument("--lead-config-dir", default="", help="리드(호출 세션) CLAUDE_CONFIG_DIR. 없으면 호출 측 환경값")
     p.add_argument("--registry-dir", action="append", default=[])
     p.add_argument("--profile-glob", default="/tmp/cc-*")
     p.add_argument("--log-file", default="")
@@ -536,10 +779,10 @@ def build_parser():
 def main(argv=None):
     p = build_parser()
     args = p.parse_args(argv)
-    if not (args.self_done or args.orphans):
-        p.error("--self-done / --orphans 중 하나 이상 필요")
-    if args.self_done and not UUID_RE.fullmatch(args.uuid):
-        p.error("--self-done 은 올바른 --uuid 가 필요")
+    if not (args.self_done or args.orphans or args.teamless):
+        p.error("--self-done / --orphans / --teamless 중 하나 이상 필요")
+    if (args.self_done or args.teamless) and not UUID_RE.fullmatch(args.uuid):
+        p.error("--self-done / --teamless 는 올바른 --uuid 가 필요")
     only = set()
     if args.only_pids:
         try:
@@ -554,10 +797,12 @@ def main(argv=None):
         run_self_done(args, procs, mates, out)
     if args.orphans:
         rc = max(rc, run_orphans(args, procs, mates, out))
+    if args.teamless:
+        rc = max(rc, run_teamless(args, procs, mates, out))
     if args.json:
         print(json.dumps(out, ensure_ascii=False))
     else:
-        print("\n".join(summary_lines(out)))
+        print("\n".join(summary_lines(out) + item_lines(out)))
     return rc
 
 

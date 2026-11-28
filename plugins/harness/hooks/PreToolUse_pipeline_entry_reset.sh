@@ -50,12 +50,18 @@ _UUID=$(_get '.tool_input.uuid // empty')
 printf '%s' "$_UUID" | grep -qE '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || exit 0
 
 # 대상 base 목록 (realpath 중복 제거)
+# [C5 B8 F-HH-SD] session-env/<UUID> 가 링크면 harness_paths.session_dir 규칙(허용 실체 루트)을 통과할 때만 대상으로 삼는다.
+#   실폴더(legacy)는 종전과 같다. lib 이 없으면 종전 동작이다.
+[ -f "$(dirname "${BASH_SOURCE[0]}")/lib/harness_paths.sh" ] && . "$(dirname "${BASH_SOURCE[0]}")/lib/harness_paths.sh" 2>/dev/null || :
 _DIRS=""
 _seen=""
 for _b in "${CLAUDE_CONFIG_DIR:-}" "$HOME/.claude"; do
   [ -n "$_b" ] || continue
   _d="${_b}/session-env/${_UUID}"
   [ -d "$_d" ] || continue
+  if [ -L "$_d" ] && declare -F hp_session_dir >/dev/null 2>&1; then
+    _hpd=""; CLAUDE_CONFIG_DIR="$_b" hp_session_dir -v _hpd "$_UUID" 2>/dev/null || continue
+  fi
   _r=$(readlink -f "$_d" 2>/dev/null) || _r="$_d"
   case " $_seen " in *" $_r "*) continue ;; esac
   _seen="$_seen $_r"
@@ -116,7 +122,7 @@ if [ -f "$_PEA_LIB" ] && source "$_PEA_LIB" 2>/dev/null && declare -F pea_archiv
   [ "$_SLASH_PRE" -eq 1 ] && _log "SLASH_PREWRITE state=PLAN"
   # 보관과 스탬프는 한 쌍이다 — 보관이 수행된(rc 0) 경우에만 pipeline_start_time·ok_started 를 다시 찍는다 (사이클197 AC-J7)
   if pea_archive "$_UUID" entry_reset "$_VFIRST" "$_STALE"; then
-    pea_stamp "$_UUID" || true
+    pea_stamp "$_UUID" "$(_get '.cwd // empty')" || true  # [D-91] hook 입력 .cwd 저장소 HEAD 기록
   fi
 else
   _log "LIB_MISSING lib=${_PEA_LIB}"

@@ -4,7 +4,8 @@
 # 사용 (source 후 호출):
 #   source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/pipeline_entry_archive.sh"
 #   pea_archive <UUID> <via> [value] [stale]   # 보관 이동. rc 0=이동 수행(또는 옮길 것 없음), 1=스킵(조건 불충족)
-#   pea_stamp   <UUID>                         # evidence/ok_started·pipeline_start_time 기록 + heartbeat touch
+#   pea_stamp   <UUID> [project]               # evidence/ok_started·pipeline_start_time 기록 + heartbeat touch
+#                                              #   + [D-91] 저장소별 HEAD 기록(deploy_test_gate.py stamp-heads) 분리 기동. project 생략 시 $PWD
 #
 # 호출처 (판정 규칙은 이 파일 하나에만 둔다 — 두 곳이 같아야 하므로):
 #   - PreToolUse_pipeline_entry_reset.sh : session_state IDLE→PLAN|DEV|OK 전이 (via=entry_reset)
@@ -46,6 +47,14 @@ _pea_dirs() {
     [ -n "$_b" ] || continue
     _d="${_b}/session-env/${_u}"
     [ -d "$_d" ] || continue
+    # [C5 B8 F-HH-SD] session-env/<UUID> 가 링크면 harness_paths.session_dir 규칙(허용 실체 루트)을 통과할 때만 대상으로 삼는다(실폴더는 종전과 같다)
+    if [ -L "$_d" ]; then
+      declare -F hp_session_dir >/dev/null 2>&1 || { [ -f "${BASH_SOURCE[0]%/*}/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/harness_paths.sh" 2>/dev/null; }
+      if declare -F hp_session_dir >/dev/null 2>&1; then
+        local _hpd=""
+        CLAUDE_CONFIG_DIR="$_b" hp_session_dir -v _hpd "$_u" 2>/dev/null || continue
+      fi
+    fi
     _r=$(readlink -f "$_d" 2>/dev/null) || _r="$_d"
     case " $_seen " in *" $_r "*) continue ;; esac
     _seen="$_seen $_r"
@@ -266,7 +275,9 @@ EOF_PEA
 
 # 진입 표식: evidence/ok_started·pipeline_start_time(epoch) 기록 + heartbeat touch (모든 base)
 pea_stamp() {
-  local _u="${1:-}" _now _d _ref _t _c
+  local _u="${1:-}" _now _d _ref _t _c _pj="${2:-$PWD}" _core
+  # [D-91] PLAN 진입 HEAD 기록 코어(같은 lib 폴더). 없으면 기록을 생략한다.
+  _core="$(dirname "${BASH_SOURCE[0]}")/deploy_test_gate.py"
   printf '%s' "$_u" | grep -qE '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || return 1
   _pea_dirs "$_u" || return 1
   _now="${PEA_NOW:-$(date +%s)}"
@@ -286,6 +297,11 @@ pea_stamp() {
     _c=$(_pea_conv_read "${_d}/conv_id") && echo "$_c" > "${_d}/evidence/ok_conv_id" 2>/dev/null || true
     touch "${_d}/plan_entry_mark" 2>/dev/null || true  # D5 — Stop 가드5. session_state 자기전이가 state mtime 을 밀어도 이번 사이클 진입을 증명한다.
     [ -z "${PEA_NOW:-}" ] && [ -n "${_ref:-}" ] && touch -r "$_ref" "${_d}/evidence/ok_started" "${_d}/pipeline_start_time" "${_d}/plan_entry_mark" 2>/dev/null || true  # [CLK] 슬래시 선기록 경계(state)와 같은 시계 원천
+    # [D-91] 저장소별 HEAD 를 logs/gas_cache/dtg-planheads.res 에 기록한다. git 을 기다리지 않도록 분리 기동한다(phase_guard 예산 안).
+    #   기록·배타 생성(이미 있으면 덮어쓰지 않음)·형식은 코어 stamp-heads 가 맡는다. 코어·폴더가 없거나 실패하면 무동작이다.
+    if [ -f "$_core" ] && [ -d "$_pj" ] && command -v setsid >/dev/null 2>&1; then
+      setsid -f timeout 20 python3 -B "$_core" stamp-heads --project "$_pj" --session-dir "$_d" --pst "$_t" </dev/null >/dev/null 2>&1 || true
+    fi
   done <<EOF_PEA
 $_PEA_DIRS
 EOF_PEA

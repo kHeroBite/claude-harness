@@ -587,6 +587,19 @@ def reason_teammate(tool, remaining, ntfy):
     ])
 
 
+def switch_path(hooks_dir):
+    """비상 스위치 파일 경로(ADR-092 §4-5). 해석 모듈 harness_paths.switch_file 을 기준 self:<hooks_dir> 로 먼저 쓰고,
+    모듈이 없거나 적재·해석이 실패하거나 빈 값이면 기존 join 경로로 폴백한다(사용자 비상 스위치는 항상 판독돼야 한다)."""
+    try:
+        import harness_paths  # lib 폴더는 위 sys.path.insert 로 이미 탐색 경로 맨 앞에 있다
+        p = harness_paths.switch_file(SWITCH_NAME, "self:" + hooks_dir)
+    except Exception:
+        p = os.path.join(hooks_dir, SWITCH_NAME)
+    if not p:
+        p = os.path.join(hooks_dir, SWITCH_NAME)
+    return p
+
+
 def main():
     delay = os.environ.get("WLG_TEST_DELAY")
     if delay:
@@ -628,7 +641,7 @@ def main():
     if pass_by_session_off(gate, sdir, tool, week, stage):
         return  # 사용자가 이 세션에서 /oweeksession off 로 끈 상태 — 정지·ntfy·질문 없이 통과(팀원은 리드 표식)
     hooks_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if os.path.exists(os.path.join(hooks_dir, SWITCH_NAME)):
+    if os.path.exists(switch_path(hooks_dir)):
         pass_by_switch(gate, lead, sdir, cwd, tool, week, stage, remaining, resets)
         return
 

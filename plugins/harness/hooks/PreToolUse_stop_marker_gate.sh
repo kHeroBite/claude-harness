@@ -14,7 +14,10 @@
 
 trap 'exit 0' ERR
 HOOKS_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
-[[ -f "$HOOKS_DIR/DISABLE_STOP_MARKER_GATE" || -f "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_STOP_MARKER_GATE" ]] && exit 0
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_STOP_MARKER_GATE "self:$HOOKS_DIR" 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="$HOOKS_DIR/DISABLE_STOP_MARKER_GATE"
+_HP_SW2=; hp_switch_file -v _HP_SW2 DISABLE_STOP_MARKER_GATE home 2>/dev/null && [ -n "$_HP_SW2" ] || _HP_SW2="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_STOP_MARKER_GATE"
+[[ -f "$_HP_SW1" || -f "$_HP_SW2" ]] && exit 0
 
 # shellcheck disable=SC1091
 source "$HOOKS_DIR/lib/chain_agent.sh" 2>/dev/null || exit 0

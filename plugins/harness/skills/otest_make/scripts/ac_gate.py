@@ -539,6 +539,49 @@ def _hook_log(sd, line):
         pass
 
 
+def _lead_entities(lead):
+    """[C5 B8 F-HH-SD] release 세션의 session-env/<UUID> 는 <하네스 홈>/work/<ID>/env/<UUID> 링크다.
+    harness_paths.session_dir 규칙(허용 실체 루트)을 통과한 링크의 실체 실경로만 돌려준다. 모듈이 없으면 빈 목록(종전 동작)."""
+    out = []
+    try:
+        here = os.path.dirname(os.path.realpath(__file__))
+        lib = os.path.realpath(os.path.join(here, "..", "..", "..", "hooks", "lib"))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import harness_paths as hp
+    except Exception:
+        return out
+    bases = [os.environ.get("CLAUDE_CONFIG_DIR") or "", os.path.join(os.path.expanduser("~"), ".claude")]
+    old = os.environ.get("CLAUDE_CONFIG_DIR")
+    for b in bases:
+        if not b or not os.path.isabs(b):
+            continue
+        p = os.path.join(b, "session-env", lead)
+        if not os.path.islink(p) or not os.path.isdir(p):
+            continue
+        try:
+            os.environ["CLAUDE_CONFIG_DIR"] = b
+            hp.init(uuid=lead)
+            hp.session_dir(lead)
+        except Exception:
+            continue
+        finally:
+            if old is None:
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = old
+        out.append(os.path.realpath(p))
+    return out
+
+
+def _in_lead_sess(path, lead, ents):
+    """경로 실경로가 리드 세션 폴더 안인가 — session-env 문자열 또는 링크 실체(_lead_entities) 하위."""
+    rp = os.path.realpath(path) + "/"
+    if f"/session-env/{lead}/" in rp:
+        return True
+    return any(rp.startswith(e + "/") for e in ents)
+
+
 def hook_main(raw):
     try:
         inp = json.loads(raw)
@@ -582,14 +625,15 @@ def hook_main(raw):
                               + f"\n해소: 아래 규약대로 고쳐 다시 쓴다(초안이면 파일명에 '.pre_').\n{contract_text(ct)}")
             _hook_log(sd, f"ALLOW target={tgt}")
         # P1-G(b): 계약 세션 디렉터리에 사본 판정기(*gate*.py)를 새로 만들지 못하게 한다(복사·수정 재사용 차단)
-        in_sess = f"/session-env/{lead}/" in os.path.realpath(os.path.dirname(tgt)) + "/"
+        ents = _lead_entities(lead)  # [C5 B8 F-HH-SD]
+        in_sess = _in_lead_sess(os.path.dirname(tgt), lead, ents)
         if in_sess and re.fullmatch(r"[^/]*gate[^/]*\.py", base):
             _hook_log(sd, f"BLOCK session_gate_copy target={tgt}")
             return _block(f"🚫 [AC-GATE-COPY] record_contract 를 쓰는 세션 디렉터리에 사본 판정기({base})를 만들 수 없다 — 판정기는 단일 출처다."
                           f"\n해소: 사이클 고유값은 기준표 record_contract 에 넣고 python3 {os.path.realpath(__file__)} --session <세션> item <AC-ID> 를 쓴다."
                           " 판정 규칙을 바꿔야 하면 단일 판정기를 고치고 selftest·회귀 시험을 통과시킨다.")
         # P1-G: 새 계약(goal.json)이 세션 사본 판정기를 가리키지 못하게 한다
-        if base == "goal.json" and f"/session-env/{lead}/" in os.path.realpath(tgt) + "/":
+        if base == "goal.json" and _in_lead_sess(tgt, lead, ents):
             content = _new_content(inp, tgt)
             try:
                 g = json.loads(content) if content else None

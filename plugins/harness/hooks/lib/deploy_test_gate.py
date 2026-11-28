@@ -9,6 +9,13 @@
 #   probe --project <루트> --session-dir <SD> --probe <id> [--run-key <키>]
 #         설정 HEAD 판의 probe 명령을 저장소 루트에서 argv 로 실행하고 마지막 DTG-RESULT 줄을 판정한다.
 #         결과는 <SD>/logs/gas_cache/dtg-<키>.res 에 남긴다. rc 0=통과 1=실패 3=판정불가, 사유는 stdout.
+#   stamp-heads --project <루트> --session-dir <SD> --pst <시각>
+#         PLAN 진입 때 worktree 별 HEAD 를 <SD>/logs/gas_cache/dtg-planheads.res 에 남긴다(D-91, 같은 pst 기록은 보존·지난 사이클 기록은 교체). rc 는 항상 0.
+#   --value IDLE: FINISH 통과 표식(<SD>/logs/gas_cache/dtg-finish-<해시>.res, tier·summary)으로 O1·O2 의 FINISH 뒤 변경을 다시 본다.
+#
+# 시간 예산(C8): plan 은 DTG_CORE_BUDGET(5~120초, 기본 22) 안에서 끝낸다. git 시간 초과는 실행 실패와 구분해 '시간 초과' 로 차단한다.
+#   판정용 git 은 GIT_OPTIONAL_LOCKS=0·status --no-optional-locks 로 index 를 쓰지 않고, 시간 초과 때 SIGTERM 을 먼저 보낸다(D-92).
+#   tier 적용 밖 판정은 git status 전수 판정 앞에서 한다. 그 앞에서 설정 파일 경로 diff 만으로 사이클 중 설정 변경을 막는다.
 #
 # 판정 원칙
 #   - 에이전트가 쓴 증거 파일은 입력으로 쓰지 않는다. probe 는 hook 이 직접 다시 실행한다(선언은 검증을 이길 수 없다, L-467).
@@ -16,6 +23,9 @@
 #   - 이번 사이클 변경 = git status(삭제 또는 ctime·mtime ≥ pst) ∪ 사이클 중 커밋(reflog 기준 커밋..HEAD) ∪ 세션 file_ledger(ts ≥ pst).
 #     reflog 시각은 GIT_COMMITTER_DATE 로 위조된다(2026-11-18 실측). 그래서 파일 순서 시각 역행과
 #     "pst 이전으로 표시됐는데 커밋 객체 파일 ctime 이 pst 이후" 를 위조로 보고 차단한다. 기준을 못 찾으면 차단한다.
+#     사이클 중 만든 연결 worktree(reflog 첫 항목의 이전 커밋 0·전 항목 pst 이후)는 주 작업 트리 기준 커밋(같은 위조 검사)과
+#     worktree 시작 커밋의 merge-base 를 기준으로 쓴다(D-64). 주 기준 판정 불가·공통 조상 없음·주 작업 트리 없음은 차단이다.
+#     이때 변경 경로는 merge-base..HEAD ∪ 시작 커밋..HEAD 다(트리 diff 라 공통 조상 판으로 되돌린 변경이 빠지는 누락 방지, D-83).
 #   - 면제는 사용자가 직접 입력한 /odtgwaiver 로 UserPromptSubmit hook 이 쓴 <SD>/deploy_test_waiver 만 인정한다.
 #   - 판정불가·진행 중은 통과가 아니다. 설정이 있는 프로젝트의 내부 오류는 차단이다(fail-closed).
 #   - 정규식은 log_line 한 줄(개행 금지, 500자 이내)에 re.search 로 적용한다. 개행을 거부하므로 끝 개행 통과 문제가 없다.
@@ -36,6 +46,8 @@ import time
 SCHEMA = "deploy-test-gate/1"
 CFG_REL = ".claude/deploy_test_gate.json"
 GIT_T = 10
+GIT_ALL_T = 60
+BUDGET_DEF = 22
 CACHE_TTL = 86400
 RUN_GRACE = 30
 SYS_PATH = ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"]
@@ -72,35 +84,227 @@ def _read(path, limit=1 << 20):
 
 
 def _git_env():
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # 판정용 git 은 선택 잠금(index 갱신 쓰기)을 쓰지 않는다(D-92). 호출자 GIT_* 는 전부 지운 뒤 넣는다.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    return env
+
+
+# ── 시간 예산(C8) ──────────────────────────────────────────────────────
+#   plan 은 시작 때 마감 시각(DTG_CORE_BUDGET 초, 5~120, 기본 22 — hook 제한 25초보다 3초 작게)을 정한다.
+#   git 호출 1회의 제한 = min(요청 제한, 남은 예산). 요청 제한이 None(전수 조회)이거나 저장소가 NTFS(drvfs·9p)면 남은 예산 전부다.
+#   남은 예산이 1초 미만이면 실행하지 않고 시간 초과로 본다. 시간 초과는 _LAST 로만 알린다 — _git 은 종전대로 None 을 돌려준다(H2).
+_DEADLINE = None
+_BUDGET = BUDGET_DEF
+_LAST = {"timeout": False, "secs": 0, "what": ""}
+_FS = {}
+
+
+def _budget():
+    v = (os.environ.get("DTG_CORE_BUDGET") or "").strip()
+    if DIGITS.fullmatch(v) and 5 <= int(v) <= 120:
+        return int(v)
+    return BUDGET_DEF
+
+
+def _start_budget():
+    global _DEADLINE, _BUDGET
+    _BUDGET = _budget()
+    _DEADLINE = time.monotonic() + _BUDGET
+
+
+def _fstype(path):
+    # 저장소가 놓인 파일시스템 종류(mountinfo 의 가장 긴 마운트 지점). 판독 실패는 ext4 로 본다.
+    #   DTG_FSTYPE(ntfs|ext4)는 고정 시험이 NTFS 시간 상한을 흉내 내려고 쓴다. 다른 값은 무시한다.
+    ov = (os.environ.get("DTG_FSTYPE") or "").strip().lower()
+    if ov in ("ntfs", "ext4"):
+        return ov
+    try:
+        rp = os.path.realpath(path)
+    except (OSError, ValueError):
+        return "ext4"
+    if rp in _FS:
+        return _FS[rp]
+    best, kind = "", "ext4"
+    t = _read("/proc/self/mountinfo", 4 << 20) or ""
+    for ln in t.split("\n"):
+        if " - " not in ln:
+            continue
+        a, b = ln.split(" - ", 1)
+        f = a.split(" ")
+        g = b.split(" ")
+        if len(f) < 5 or not g:
+            continue
+        mp = f[4].replace("\\040", " ")
+        if (rp == mp or rp.startswith(mp.rstrip("/") + "/") or mp == "/") and len(mp) >= len(best):
+            best = mp
+            kind = "ntfs" if g[0] in ("9p", "drvfs", "v9fs") else "ext4"
+    _FS[rp] = kind
+    return kind
+
+
+def _limit(root, timeout):
+    # 반환: 이번 호출 제한(초) 또는 None(예산 소진 — 실행하지 않음)
+    if _DEADLINE is None:
+        return GIT_ALL_T if timeout is None else timeout
+    rem = _DEADLINE - time.monotonic()
+    if rem < 1:
+        return None
+    if timeout is None or _fstype(root) == "ntfs":
+        return rem
+    return min(timeout, rem)
+
+
+def _stop(p):
+    # 시간 초과 때 SIGTERM 을 먼저 보내 git 이 스스로 잠금 파일을 정리하게 하고, 2초 안에 안 끝나면 SIGKILL 한다(D-92)
+    try:
+        p.terminate()
+        p.communicate(timeout=2)
+        return
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+    try:
+        p.kill()
+        p.communicate(timeout=2)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
 
 
 def _git(root, args, timeout=GIT_T):
-    try:
-        return subprocess.run(["git", "-C", root, "-c", "core.quotepath=off"] + args,
-                              stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=timeout, env=_git_env())
-    except (OSError, subprocess.TimeoutExpired):
+    _LAST["timeout"], _LAST["secs"], _LAST["what"] = False, 0, " ".join(args[:2])
+    lim = _limit(root, timeout)
+    if lim is None:
+        _LAST["timeout"] = True
         return None
+    try:
+        p = subprocess.Popen(["git", "-C", root, "-c", "core.quotepath=off"] + args,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env=_git_env())
+    except OSError:
+        return None
+    try:
+        out, err = p.communicate(timeout=lim)
+    except subprocess.TimeoutExpired:
+        _stop(p)
+        _LAST["timeout"], _LAST["secs"] = True, int(round(lim))
+        return None
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
+
+
+def _timed_out():
+    return bool(_LAST.get("timeout"))
+
+
+def _tmo_reason(what):
+    return "git %s 시간 초과(%d초, 예산 %d초) — 판정불가는 통과가 아니다" % (what, _LAST.get("secs", 0), _BUDGET)
+
+
+def _git_dir_nogit(root):
+    # git 을 부르지 않고 작업 트리의 git 폴더를 찾는다(.git 폴더 또는 .git 파일의 gitdir: 줄)
+    d = os.path.realpath(root)
+    while True:
+        g = os.path.join(d, ".git")
+        if os.path.isdir(g):
+            return g
+        if os.path.isfile(g):
+            t = (_read(g, 4096) or "").strip()
+            if t.startswith("gitdir:"):
+                p = t[len("gitdir:"):].strip()
+                return os.path.realpath(p if os.path.isabs(p) else os.path.join(d, p))
+            return None
+        nd = os.path.dirname(d)
+        if nd == d:
+            return None
+        d = nd
+
+
+def _git_procs_near(paths):
+    # 같은 uid 의 이름이 git 인 프로세스 가운데 작업 폴더가 paths 아래인 것의 수(WSL 안 /proc 만 본다)
+    n, uid = 0, os.getuid()
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return 0
+    for nm in names:
+        if not nm.isdigit():
+            continue
+        base = os.path.join("/proc", nm)
+        try:
+            if os.stat(base).st_uid != uid:
+                continue
+            if (_read(os.path.join(base, "comm"), 256) or "").strip() != "git":
+                continue
+            cwd = os.path.realpath(os.readlink(os.path.join(base, "cwd")))
+        except OSError:
+            continue
+        if any(cwd == p or cwd.startswith(p.rstrip("/") + "/") for p in paths):
+            n += 1
+    return n
+
+
+def _lock_diag(root):
+    # 오래된 0바이트 index.lock 진단(표시만 한다 — 게이트는 이 파일을 지우지 않는다)
+    try:
+        gd = _git_dir_nogit(root)
+        if not gd:
+            return ""
+        lk = os.path.join(gd, "index.lock")
+        st = os.lstat(lk)
+        age = int(time.time() - st.st_mtime)
+        if st.st_size != 0 or age < 60:
+            return ""
+        if _git_procs_near([os.path.realpath(root), gd]) != 0:
+            return ""
+        made = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(st.st_mtime))
+        return (" (진단: 오래된 index.lock %s — 생성 %s·크기 0바이트·경과 %d초, WSL 안 git 프로세스 없음."
+                " 게이트는 지우지 않는다. 사용자가 확인한 뒤 지운다)" % (lk, made, age))
+    except (OSError, ValueError):
+        return ""
+
+
+def _fail(root, msg, what, nxt=NEXT_RETRY):
+    # git 호출 실패로 막을 때의 공통 사유 — 시간 초과는 시간 초과로, 그 밖은 원래 문구로 쓰고 index.lock 진단을 덧붙인다
+    why = _tmo_reason(what) if _timed_out() else msg
+    raise Gate("block", why + _lock_diag(root), nxt)
 
 
 def _git_ok(root, args, what, timeout=GIT_T):
     p = _git(root, args, timeout)
     if p is None or p.returncode != 0:
-        raise Gate("block", "변경 범위 판정 실패(git %s) — 판정불가는 통과가 아니다" % what, NEXT_RETRY)
+        _fail(root, "변경 범위 판정 실패(git %s) — 판정불가는 통과가 아니다" % what, what)
     return p.stdout
 
 
-def _toplevel(project):
-    p = _git(project, ["rev-parse", "--show-toplevel"], 3)
+def _toplevel(project, st=None):
+    p = _git(project, ["rev-parse", "--show-toplevel"])
+    if p is None and _timed_out():
+        # 시간 초과: git 없이 project 에서 위로 올라가며 설정을 찾는다. .git(파일·폴더)을 처음 만난 폴더에서 멈춘다(M7).
+        #   설정이 있으면 판정불가 차단(H4: 판정 로그를 남긴다), 없으면 종전대로 무설정 통과.
+        d = os.path.realpath(project)
+        while True:
+            if os.path.lexists(os.path.join(d, CFG_REL)):
+                if st is not None:
+                    st["cfg_found"] = True
+                raise Gate("block", _tmo_reason("rev-parse --show-toplevel"), NEXT_RETRY)
+            nd = os.path.dirname(d)
+            if os.path.lexists(os.path.join(d, ".git")) or nd == d:
+                return None
+            d = nd
     if p is None or p.returncode != 0:
         return None
     t = p.stdout.decode("utf-8", "surrogateescape").strip()
     return os.path.realpath(t) if t else None
 
 
-def _head_has_cfg(top):
-    p = _git(top, ["cat-file", "-e", "HEAD:" + CFG_REL], 3)
+def _head_has_cfg(top, wt_has=False, st=None):
+    p = _git(top, ["cat-file", "-e", "HEAD:" + CFG_REL])
+    if p is None and _timed_out():
+        # 시간 초과를 'HEAD 에 없음' 으로 보지 않는다(R1). 작업 트리에도 설정이 없으면 무설정으로 본다(H3).
+        if wt_has:
+            if st is not None:
+                st["cfg_found"] = True
+            raise Gate("block", _tmo_reason("cat-file") + _lock_diag(top), NEXT_RETRY)
+        return False
     return p is not None and p.returncode == 0
 
 
@@ -284,7 +488,9 @@ def _waiver(sd, conv, pst, minlen):
 
 # ── 사이클 기준 커밋 ────────────────────────────────────────────────────
 def _reflog(root):
-    gp = _git(root, ["rev-parse", "--git-path", "logs/HEAD"], 3)
+    gp = _git(root, ["rev-parse", "--git-path", "logs/HEAD"])
+    if gp is None and _timed_out():
+        _fail(root, "", "rev-parse --git-path")
     if gp is None or gp.returncode != 0:
         return None
     path = gp.stdout.decode("utf-8", "surrogateescape").strip()
@@ -306,7 +512,9 @@ def _reflog(root):
 
 
 def _objects_dir(root):
-    gp = _git(root, ["rev-parse", "--git-path", "objects"], 3)
+    gp = _git(root, ["rev-parse", "--git-path", "objects"])
+    if gp is None and _timed_out():
+        _fail(root, "", "rev-parse --git-path")
     if gp is None or gp.returncode != 0:
         return None
     p = gp.stdout.decode("utf-8", "surrogateescape").strip()
@@ -323,14 +531,124 @@ def _obj_ctime(od, sha):
         return None
 
 
+def _abs_git_path(root, args):
+    p = _git(root, ["rev-parse"] + args)
+    if p is None and _timed_out():
+        _fail(root, "", "rev-parse " + " ".join(args))
+    if p is None or p.returncode != 0:
+        return None
+    t = p.stdout.decode("utf-8", "surrogateescape").strip()
+    if not t:
+        return None
+    return os.path.realpath(t if os.path.isabs(t) else os.path.join(root, t))
+
+
+def _main_worktree(root):
+    # git worktree list 첫 항목 = 주 작업 트리. bare 이거나 형식이 어긋나면 None.
+    p = _git(root, ["worktree", "list", "--porcelain"])
+    if p is None and _timed_out():
+        _fail(root, "", "worktree list")
+    if p is None or p.returncode != 0:
+        return None
+    blk = p.stdout.decode("utf-8", "surrogateescape").split("\n\n", 1)[0].split("\n")
+    if not blk or not blk[0].startswith("worktree ") or "bare" in blk[1:]:
+        return None
+    w = blk[0][len("worktree "):]
+    return os.path.realpath(w) if os.path.isabs(w) else None
+
+
+def _linked_wt_base(root, pst, ents):
+    # 사이클 중 만든 연결 worktree 의 기준 커밋(D-64). 해당 꼴이 아니면 None(호출부가 종전대로 차단한다).
+    #   해당 꼴 = 연결 worktree(git-dir ≠ 공용 git-dir) + reflog 첫 항목이 생성(이전 커밋 0) + 첫 항목 시각 ≥ pst(시각 역행은 호출부가 이미 막았다).
+    #   기준 = 주 작업 트리 _cycle_base(시각 역행·객체 ctime 위조 검사 그대로)의 기준 커밋과 worktree 시작 커밋의 merge-base.
+    #   merge-base 는 주 기준 이하이므로 주 기준 위에 쌓인 커밋(사이클 중 커밋)은 변경으로 센다.
+    #   단 트리 diff 라 사이클 중 merge-base 판으로 되돌린 파일은 빠진다 — 호출부가 시작 커밋..HEAD 도 합친다(D-83).
+    #   반환 (merge-base, worktree 시작 커밋).
+    if not ents or ents[0][0] != "0" * 40 or ents[0][2] < pst:
+        return None
+    gdir = _abs_git_path(root, ["--git-dir"])
+    cdir = _abs_git_path(root, ["--git-common-dir"])
+    if gdir is None or cdir is None:
+        raise Gate("block", "worktree git 폴더 판독 실패(%s) — 기준 커밋 판정 불가" % root, NEXT_RETRY)
+    if gdir == cdir:
+        return None
+    main = _main_worktree(root)
+    if main is None or main == os.path.realpath(root) or not os.path.isdir(main):
+        raise Gate("block", "사이클 중 생성된 worktree(%s)의 주 작업 트리를 찾지 못함 — 기준 커밋 판정 불가" % root, NEXT_FIX_CFG)
+    if _abs_git_path(main, ["--git-dir"]) != cdir or _abs_git_path(main, ["--git-common-dir"]) != cdir:
+        raise Gate("block", "주 작업 트리(%s)가 worktree(%s)와 같은 저장소가 아님 — 기준 커밋 판정 불가" % (main, root), NEXT_FIX_CFG)
+    mbase, _mhead = _cycle_base(main, pst)
+    mb = _git(root, ["merge-base", mbase, ents[0][1]])
+    if mb is None and _timed_out():
+        _fail(root, "", "merge-base")
+    s = mb.stdout.decode("utf-8", "surrogateescape").strip() if mb is not None and mb.returncode == 0 else ""
+    if not SHA1_RE.fullmatch(s):
+        raise Gate("block", "worktree(%s) 시작 커밋과 주 작업 트리 기준 커밋의 공통 조상 없음 — 기준 커밋 판정 불가" % root, NEXT_FIX_CFG)
+    return s, ents[0][1]
+
+
+PLANHEADS = "dtg-planheads.res"
+PLANHEADS_WIN = 180
+_PH_SD = None  # plan·probe 가 _analyze 에서 정한 세션 폴더(PLAN 진입 HEAD 기록 위치)
+
+
+def _planheads_base(root, pst, ents):
+    # PLAN 진입 HEAD 기록(stamp-heads)으로 기준 커밋을 정한다. 반환 [기준, (시작 커밋)] 또는 None(호출부가 종전대로 차단).
+    #   조건(전부): 기록 pst == pst, 기록 epoch - pst 가 0~180초, 기록 파일 ctime 이 [pst-5, pst+180], 공용 git 폴더 키 있음,
+    #   sha 가 commit 객체, 그 loose 객체 ctime < pst(아니면 시각 위장으로 차단).
+    if not _PH_SD:
+        return None
+    path = os.path.join(_cache_dir(_PH_SD), PLANHEADS)
+    try:
+        fst = os.lstat(path)
+    except OSError:
+        return None
+    t = _read(path, 1 << 20)
+    try:
+        j = json.loads(t or "")
+    except ValueError:
+        return None
+    if not isinstance(j, dict) or j.get("rc") != 0 or j.get("pst") != pst or not _is_int(j.get("epoch")):
+        return None
+    if not (0 <= j["epoch"] - pst <= PLANHEADS_WIN) or not (pst - 5 <= fst.st_ctime <= pst + PLANHEADS_WIN):
+        return None
+    cdir = _abs_git_path(root, ["--git-common-dir"])
+    rep = (j.get("repos") or {}).get(cdir) if isinstance(j.get("repos"), dict) and cdir else None
+    if not isinstance(rep, dict) or not isinstance(rep.get("heads"), dict):
+        return None
+    heads = rep["heads"]
+    sha = heads.get(os.path.realpath(root)) or heads.get(rep.get("main") or "")
+    if not isinstance(sha, str) or not SHA1_RE.fullmatch(sha):
+        return None
+    p = _git(root, ["cat-file", "-e", sha + "^{commit}"])
+    if p is None or p.returncode != 0:
+        _fail(root, "PLAN 진입 HEAD 기록의 커밋 %s 가 저장소에 없음(%s) — 기준 커밋 판정 불가" % (sha[:12], root),
+              "cat-file", NEXT_FIX_CFG)
+    ct = _obj_ctime(_objects_dir(root), sha)
+    if ct is not None and ct >= pst:
+        raise Gate("block", "PLAN 진입 HEAD 기록의 커밋 %s 객체가 사이클 중 생성됨(%s) — 시각 위장 의심, 사용자 면제 필요"
+                   % (sha[:12], root), NEXT_FIX_CFG)
+    out = [sha]
+    if ents and ents[0][0] == "0" * 40 and ents[0][1] != sha:
+        out.append(ents[0][1])
+    return out
+
+
 def _cycle_base(root, pst):
-    # 반환 (base, head) — 사이클 중 HEAD 이동이 없으면 base == head. 판정 불가면 Gate(block).
+    # 반환 (base, head) — 첫 기준 커밋만. 변경 경로는 _cycle_bases 의 기준 전부로 센다(D-83).
+    bases, head = _cycle_bases(root, pst)
+    return bases[0], head
+
+
+def _cycle_bases(root, pst):
+    # 반환 ([base, …], head) — 사이클 중 HEAD 이동이 없으면 base == head. 판정 불가면 Gate(block).
+    #   보통은 기준 1개다. 사이클 중 만든 연결 worktree 폴백이면 [merge-base, worktree 시작 커밋](같으면 1개).
     ents = _reflog(root)
     if ents is None:
         raise Gate("block", "reflog 위치를 읽지 못함(%s) — 기준 커밋 판정 불가" % root, NEXT_RETRY)
-    hp = _git(root, ["rev-parse", "HEAD"], 3)
+    hp = _git(root, ["rev-parse", "HEAD"])
     if hp is None or hp.returncode != 0:
-        raise Gate("block", "HEAD 판독 실패(%s)" % root, NEXT_RETRY)
+        _fail(root, "HEAD 판독 실패(%s)" % root, "rev-parse HEAD")
     head = hp.stdout.decode().strip()
     if not ents:
         raise Gate("block", "reflog 가 비어 있어 사이클 시작 커밋을 찾지 못함(%s) — 판정불가는 통과가 아니다" % root, NEXT_RETRY)
@@ -340,7 +658,7 @@ def _cycle_base(root, pst):
             raise Gate("block", "reflog 시각 역행(%s) — 시각 위장 의심, 사용자 면제 필요" % root, NEXT_FIX_CFG)
         prev = ts
     if ents[-1][2] < pst:
-        return ents[-1][1], head
+        return [ents[-1][1]], head
     base = None
     for o, n, ts in ents:
         if ts < pst:
@@ -349,6 +667,16 @@ def _cycle_base(root, pst):
             if base is None:
                 base = o if o != "0" * 40 else None
             break
+    extra = []
+    if base is None:
+        lw = _linked_wt_base(root, pst, ents)
+        if lw is not None:
+            base, extra = lw[0], [lw[1]]
+    if base is None:
+        # D-64 가 해당 없음(None)일 때만 PLAN 진입 HEAD 기록으로 기준을 정한다(D-91). D-64·D-83 경로는 그대로다.
+        ph = _planheads_base(root, pst, ents)
+        if ph is not None:
+            base, extra = ph[0], ph[1:]
     if base is None:
         raise Gate("block", "사이클 시작 이전 reflog 항목이 없음(%s, 사이클 중 생성된 worktree·저장소) — 기준 커밋 판정 불가" % root, NEXT_FIX_CFG)
     # pst 이전으로 표시된 마지막 몇 항목의 새 커밋이 실제로는 사이클 중 만들어졌는지(loose 객체 ctime) 본다
@@ -358,18 +686,29 @@ def _cycle_base(root, pst):
         ct = _obj_ctime(od, n)
         if ct is not None and ct >= pst:
             raise Gate("block", "pst 이전 시각으로 표시된 커밋 %s 의 객체가 사이클 중 생성됨(%s) — 시각 위장 의심, 사용자 면제 필요" % (n[:12], root), NEXT_FIX_CFG)
-    return base, head
+    return [base] + [x for x in extra if x != base], head
 
 
 def _commit_paths(root, base, head):
     if base == head:
         return set()
-    out = _git_ok(root, ["diff", "--name-only", "-z", "--no-renames", base, head], "diff")
+    out = _git_ok(root, ["diff", "--name-only", "-z", "--no-renames", base, head], "diff", None)
     return {x.decode("utf-8", "surrogateescape") for x in out.split(b"\0") if x}
 
 
+def _cfg_diff(root, bases, head):
+    # 경량 설정 변경 검사(tier 판정 앞) — 사이클 기준 커밋마다 설정 파일 경로만 diff 한다. 실패·시간 초과는 차단(H1).
+    for base in bases:
+        if base == head:
+            continue
+        out = _git_ok(root, ["diff", "--name-only", "-z", "--no-renames", base, head, "--", CFG_REL], "diff(설정)")
+        if any(x for x in out.split(b"\0")):
+            raise Gate("block", "사이클 중 커밋이 설정(%s)을 바꿈 — 설정 변경은 사용자 면제가 필요" % CFG_REL, NEXT_FIX_CFG)
+
+
 def _status_paths(root, pst):
-    out = _git_ok(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], "status")
+    out = _git_ok(root, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"],
+                  "status", None)
     res, ns = set(), pst * 1000000000
     for ent in out.split(b"\0"):
         if len(ent) < 4:
@@ -432,13 +771,15 @@ def _ledger_paths(sd, roots, pst):
     return res
 
 
-def _changes(top, sd, pst):
-    # 반환: (변경 (root, rel) 집합, top 의 사이클 커밋 경로 집합)
+def _changes(top, sd, pst, known=None):
+    # 반환: (변경 (root, rel) 집합, top 의 사이클 커밋 경로 집합). known={root: (bases, head)} 는 이미 구한 기준 커밋이다.
     pairs, top_commits = set(), set()
     roots = _roots(top, sd)
     for r in roots:
-        base, head = _cycle_base(r, pst)
-        cp = _commit_paths(r, base, head)
+        bases, head = (known or {}).get(r) or _cycle_bases(r, pst)
+        cp = set()
+        for base in bases:
+            cp |= _commit_paths(r, base, head)
         if r == top:
             top_commits = cp
         for x in cp:
@@ -554,12 +895,12 @@ def _key(ctx, pid, shas):
 def _analyze(project, sd, st):
     if not project or not os.path.isdir(project):
         return None
-    top = _toplevel(project)
+    top = _toplevel(project, st)
     if top is None:
         return None
-    head_has = _head_has_cfg(top)
     wt = os.path.join(top, CFG_REL)
     wt_has = os.path.lexists(wt)
+    head_has = _head_has_cfg(top, wt_has, st)
     if not head_has and not wt_has:
         return {"top": top, "none": True}
     st["cfg_found"] = True
@@ -569,12 +910,14 @@ def _analyze(project, sd, st):
     if pst is None:
         raise Gate("block", "파이프라인 시작 시각을 읽지 못함 — 판정불가는 통과가 아니다", NEXT_RETRY)
     conv = _conv(sd)
+    global _PH_SD
+    _PH_SD = sd
     ctx = {"top": top, "pst": pst, "conv": conv, "sd": sd}
     raw = None
     if head_has:
         p = _git(top, ["cat-file", "blob", "HEAD:" + CFG_REL])
         if p is None or p.returncode != 0:
-            raise Gate("block", "설정 HEAD 판을 읽지 못함", NEXT_RETRY)
+            _fail(top, "설정 HEAD 판을 읽지 못함", "cat-file")
         raw = p.stdout
     lenient = {}
     if raw is not None:
@@ -591,12 +934,14 @@ def _integrity(ctx):
     top = ctx["top"]
     if not ctx["head_has"]:
         raise Gate("block", "설정이 작업 트리에만 있고 커밋되지 않음(%s) — 설정은 HEAD 판만 인정" % CFG_REL, NEXT_FIX_CFG)
-    sp = _git(top, ["rev-parse", "HEAD:" + CFG_REL], 3)
+    sp = _git(top, ["rev-parse", "HEAD:" + CFG_REL])
     if sp is None or sp.returncode != 0:
-        raise Gate("block", "설정 blob 판독 실패", NEXT_RETRY)
+        _fail(top, "설정 blob 판독 실패", "rev-parse")
     ctx["cfg_sha"] = sp.stdout.decode().strip()
     if ctx["wt_has"]:
-        hp = _git(top, ["hash-object", "--", CFG_REL], 3)
+        hp = _git(top, ["hash-object", "--", CFG_REL])
+        if hp is None and _timed_out():
+            _fail(top, "", "hash-object")
         if hp is None or hp.returncode != 0 or hp.stdout.decode().strip() != ctx["cfg_sha"]:
             raise Gate("block", "작업 트리 설정(%s)이 HEAD 와 다름 — 설정 변경은 사용자 면제가 필요" % CFG_REL, NEXT_FIX_CFG)
     ctx["cfg"] = _validate(_parse_cfg(ctx["raw"]))
@@ -608,14 +953,15 @@ def _deleted_cfg_check(top, sd):
     if pst is None:
         return
     try:
-        base, head = _cycle_base(top, pst)
+        bases, head = _cycle_bases(top, pst)
     except Gate:
         return
-    if base == head:
-        return
-    p = _git(top, ["cat-file", "-e", base + ":" + CFG_REL], 3)
-    if p is not None and p.returncode == 0:
-        raise Gate("block", "사이클 중 커밋으로 설정(%s)이 지워짐 — 사용자 면제가 필요" % CFG_REL, NEXT_FIX_CFG)
+    for base in bases:
+        if base == head:
+            continue
+        p = _git(top, ["cat-file", "-e", base + ":" + CFG_REL])
+        if p is not None and p.returncode == 0:
+            raise Gate("block", "사이클 중 커밋으로 설정(%s)이 지워짐 — 사용자 면제가 필요" % CFG_REL, NEXT_FIX_CFG)
 
 
 # ── plan ───────────────────────────────────────────────────────────────
@@ -697,32 +1043,109 @@ def _probe_state(ctx, pid, key):
     return "pending", "probe 를 백그라운드로 시작함(제한 %d초)" % tmo
 
 
+LIGHT_TIERS = ("O1", "O2")
+FULL_TIERS = ("O3", "O4", "O5")
+
+
+def _finish_mark_path(sd, conv, pst):
+    h = hashlib.sha256(("%s|%s" % (conv or "", pst)).encode("utf-8", "surrogateescape")).hexdigest()[:16]
+    return os.path.join(_cache_dir(sd), "dtg-finish-%s.res" % h)
+
+
+def _finish_mark_write(sd, ctx, tier, route, summary):
+    # FINISH 통과 표식 — IDLE 재판정이 QA 마커 대신 이 표식의 tier·summary 로 판정한다(B1·B2).
+    #   gas_cache 폴더라 에이전트의 파일 도구·셸 쓰기는 F-GAS-CACHE 가 막는다.
+    try:
+        cd = _cache_dir(sd)
+        os.makedirs(cd, exist_ok=True)
+        _write_atomic(_finish_mark_path(sd, ctx["conv"], ctx["pst"]),
+                      json.dumps({"rc": 0, "epoch": _now(), "tier": tier, "conv": ctx["conv"] or "", "pst": ctx["pst"],
+                                  "cfg_sha": ctx.get("cfg_sha", ""), "route": route, "summary": summary or ""},
+                                 ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _finish_mark_read(sd, ctx):
+    t = _read(_finish_mark_path(sd, ctx["conv"], ctx["pst"]), 65536)
+    if t is None:
+        return None
+    try:
+        j = json.loads(t)
+    except ValueError:
+        return None
+    if not isinstance(j, dict) or j.get("rc") != 0 or j.get("conv") != (ctx["conv"] or "") or j.get("pst") != ctx["pst"]:
+        return None
+    if j.get("cfg_sha") != ctx.get("cfg_sha"):
+        return None
+    if not isinstance(j.get("summary"), str) or not isinstance(j.get("tier"), str):
+        return None
+    return j
+
+
+def _idle_tier(itier, mark, tiers):
+    # IDLE 판정 tier — 입력 tier 와 표식 tier 가운데 엄격한 쪽(R1). 둘 다 모르면 빈 값(R2: 표식 summary 비교 → 전체 판정).
+    #   엄격 = IDLE 재판정 대상(O1·O2 이면서 applies_tiers 안)인 쪽이다. 그 밖의 값은 어느 쪽이든 통과로 끝난다.
+    cand = []
+    for t in ((mark or {}).get("tier", ""), itier):
+        t = (t or "").strip().upper()
+        if TIER_RE.fullmatch(t) and t not in cand:
+            cand.append(t)
+    for t in cand:
+        if t in LIGHT_TIERS and t in tiers:
+            return t
+    return cand[0] if cand else ""
+
+
 def _plan(o, st):
     project, sd = o.get("project"), o.get("session-dir")
     tier = (o.get("tier") or "").strip().upper()
+    value = (o.get("value") or "DONE").strip().upper()
+    st["tier"] = tier
     ctx = _analyze(project, sd, st)
     if ctx is None:
         return {"decision": "pass", "reason": "git 저장소가 아니거나 프로젝트 없음 — 게이트 무동작", "next": "", "probes": [], "log": ""}
     if ctx.get("none"):
         _deleted_cfg_check(ctx["top"], sd)
         return {"decision": "pass", "reason": "배포 시험 설정 없음 — 게이트 무동작", "next": "", "probes": [], "log": ""}
+    st["ctx"] = ctx
     if ctx["waiver"]:
+        st["route"] = "waiver"
         return {"decision": "pass", "reason": "사용자 면제(/odtgwaiver)로 통과: " + ctx["waiver"], "next": "",
                 "probes": [], "log": "waiver reason=" + ctx["waiver"]}
     _integrity(ctx)
     cfg = ctx["cfg"]
     doc = (" (문서: %s)" % cfg["doc"]) if cfg.get("doc") else ""
-    # 사이클 중 설정 변경 검사는 enabled·분류 판정보다 먼저 한다(커밋으로 enabled=false 를 만드는 우회 차단)
-    pairs, top_commits = _changes(ctx["top"], sd, ctx["pst"])
-    if CFG_REL in top_commits:
-        raise Gate("block", "사이클 중 커밋이 설정(%s)을 바꿈 — 설정 변경은 사용자 면제가 필요" % CFG_REL, NEXT_FIX_CFG)
+    # 사이클 중 설정 변경 검사는 enabled·분류 판정보다 먼저 한다(커밋으로 enabled=false 를 만드는 우회 차단).
+    #   git status 전수 판정(_changes)보다 앞에서는 설정 파일 경로만 diff 하는 경량 검사를 한다(C8 ③: tier 조기 판정).
+    known = {ctx["top"]: _cycle_bases(ctx["top"], ctx["pst"])}
+    _cfg_diff(ctx["top"], known[ctx["top"]][0], known[ctx["top"]][1])
     if cfg.get("enabled", True) is False:
+        st["route"] = "disabled"
         return {"decision": "pass", "reason": "설정 enabled=false — 게이트 무동작", "next": "", "probes": [], "log": "disabled"}
     tiers = cfg.get("applies_tiers", ["O1", "O2", "O3", "O4", "O5"])
+    mark = None
+    if value == "IDLE":
+        mark = _finish_mark_read(sd, ctx)
+        tier = _idle_tier(tier, mark, tiers)
+        if tier in FULL_TIERS:
+            return {"decision": "pass", "reason": "IDLE 재판정 범위 밖(O3+) — DONE·FINISH 에서 이미 판정", "next": "",
+                    "probes": [], "log": "idle_full_tier " + tier}
+    st["tier"] = tier
     if TIER_RE.fullmatch(tier) and tier not in tiers:
+        st["route"] = "tier_out"
         return {"decision": "pass", "reason": "분류 %s 는 적용 대상 아님" % tier, "next": "", "probes": [], "log": "tier_out " + tier}
+    pairs, top_commits = _changes(ctx["top"], sd, ctx["pst"], known)
+    if CFG_REL in top_commits:
+        raise Gate("block", "사이클 중 커밋이 설정(%s)을 바꿈 — 설정 변경은 사용자 면제가 필요" % CFG_REL, NEXT_FIX_CFG)
     matched, probes, qa = _match(cfg, pairs)
+    ctx["summary"] = _summary(matched)
+    st["summary"] = ctx["summary"]
+    if value == "IDLE" and mark is not None and mark.get("summary") == ctx["summary"]:
+        return {"decision": "pass", "reason": "FINISH 뒤 대상 변경 없음(FINISH 통과 표식과 같음)", "next": "",
+                "probes": [], "log": "idle_same route=%s" % mark.get("route", "")}
     if not matched:
+        st["route"] = "no_target"
         return {"decision": "pass", "reason": "이번 사이클 변경이 배포 시험 대상 경로에 걸리지 않음", "next": "",
                 "probes": [], "log": "no_target changed=%d" % len(pairs)}
     names = ", ".join(sorted({rel for _r, rel in matched})[:5])
@@ -732,7 +1155,6 @@ def _plan(o, st):
         if kind == "FAIL" or kind in bk:
             raise Gate("block", "배포 시험 대상 변경(%s)이 있는데 %s(%s) — QA 시험이 필요%s" % (names, why, kind, doc),
                        "QA 시험을 실행해 PASS 마커를 남기거나 사용자에게 /odtgwaiver <사유> 직접 입력을 요청한다")
-    ctx["summary"] = _summary(matched)
     plist, fails, pend = [], [], []
     for pid in probes:
         shas, err = _scripts(ctx["top"], cfg["probes"][pid], pairs)
@@ -751,6 +1173,7 @@ def _plan(o, st):
                    NEXT_DEPLOY, plist)
     if pend:
         raise Gate("pending", "배포 시험 probe 진행 중: %s" % " / ".join(pend), NEXT_RETRY, plist)
+    st["route"] = "probes_pass"
     return {"decision": "pass", "reason": "배포 시험 probe 전부 통과(%s)" % ", ".join(probes), "next": "",
             "probes": plist, "log": "probes_pass " + ",".join(probes)}
 
@@ -772,8 +1195,12 @@ def _log(sd, value, d):
 
 def cmd_plan(o):
     st = {"cfg_found": False}
+    _start_budget()
     try:
         d = _plan(o, st)
+        if ((o.get("value") or "").strip().upper() == "FINISH" and st["cfg_found"] and d.get("decision") == "pass"
+                and st.get("route") and st.get("ctx") and o.get("session-dir")):
+            _finish_mark_write(o["session-dir"], st["ctx"], st.get("tier", ""), st["route"], st.get("summary", ""))
     except Gate as g:
         d = g.d
     except Exception as e:  # 설정이 있으면 fail-closed, 판정 전이면 무변경
@@ -873,7 +1300,7 @@ def _judge(out, rc, pid, pdef, pst, top):
         c = j["commit"]
         if not isinstance(c, str) or not SHA1_RE.fullmatch(c):
             return 3, "commit 은 40자 16진(소문자)이어야 함"
-        hp = _git(top, ["rev-parse", "HEAD"], 3)
+        hp = _git(top, ["rev-parse", "HEAD"])
         h = hp.stdout.decode().strip() if hp is not None and hp.returncode == 0 else ""
         if c != h:
             fails.append("commit(%s) ≠ 저장소 HEAD(%s)" % (c[:12], h[:12]))
@@ -963,6 +1390,69 @@ def cmd_probe(o):
     return rc
 
 
+def cmd_stamp_heads(o):
+    # PLAN 진입 때 저장소의 worktree 별 HEAD 를 <SD>/logs/gas_cache/dtg-planheads.res 에 남긴다(D-91).
+    #   같은 pst 기록이 이미 있으면 덮어쓰지 않는다(배타 생성, R3 — 뒤늦은 재실행이 정상 기록을 무효로 바꾸지 않게).
+    #   pst 가 다른 지난 사이클 기록·깨진 기록만 교체한다.
+    #   실패는 무기록·rc 0 이다. 기록이 없으면 판정은 종전대로 막힌다(통과 방향 아님).
+    project, sd, pst = o.get("project"), o.get("session-dir"), (o.get("pst") or "").strip()
+    if not project or not sd or not os.path.isdir(sd) or not os.path.isdir(project) or not DIGITS.fullmatch(pst):
+        return 0
+    path = os.path.join(_cache_dir(sd), PLANHEADS)
+    stale = False
+    if os.path.lexists(path):
+        try:
+            old = json.loads(_read(path, 1 << 20) or "")
+        except ValueError:
+            old = None
+        if isinstance(old, dict) and old.get("pst") == int(pst):
+            return 0  # 같은 사이클 기록은 보존한다
+        stale = True  # 지난 사이클(pst 다름)·깨진 기록은 이번 사이클 기록으로 교체한다
+    try:
+        cdir = _abs_git_path(project, ["--git-common-dir"])
+    except Gate:
+        return 0
+    p = _git(project, ["worktree", "list", "--porcelain"], 15)
+    if not cdir or p is None or p.returncode != 0:
+        return 0
+    main, heads = None, {}
+    for blk in p.stdout.decode("utf-8", "surrogateescape").split("\n\n"):
+        w = h = None
+        for ln in blk.split("\n"):
+            if ln.startswith("worktree "):
+                w = ln[len("worktree "):]
+            elif ln.startswith("HEAD "):
+                h = ln[len("HEAD "):].strip()
+        if not w or not os.path.isabs(w):
+            continue
+        w = os.path.realpath(w)
+        if main is None:
+            main = w
+        if h and SHA1_RE.fullmatch(h):
+            heads[w] = h
+    if not heads:
+        return 0
+    rec = json.dumps({"rc": 0, "epoch": _now(), "pst": int(pst), "repos": {cdir: {"main": main, "heads": heads}}},
+                     ensure_ascii=False) + "\n"
+    tmp = "%s.tmp%d" % (path, os.getpid())
+    try:
+        os.makedirs(_cache_dir(sd), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(rec)
+        if stale:
+            os.replace(tmp, path)
+        else:
+            os.link(tmp, path)  # 그 사이 같은 사이클 기록이 생겼으면 FileExistsError — 덮어쓰지 않는다
+    except OSError:
+        pass
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    return 0
+
+
 def _parse(argv):
     if not argv:
         raise ValueError("부명령 없음")
@@ -999,6 +1489,11 @@ def main(argv):
             sys.stderr.write("사용: deploy_test_gate.py probe --project <루트> --session-dir <SD> --probe <id>\n")
             return 3
         return cmd_probe(o)
+    if cmd == "stamp-heads":
+        try:
+            return cmd_stamp_heads(o)
+        except Exception:  # 기록 실패는 무기록 — 판정은 종전대로 막힌다
+            return 0
     sys.stderr.write("모르는 부명령: %s\n" % cmd)
     return 2
 

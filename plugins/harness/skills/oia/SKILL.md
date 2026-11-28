@@ -96,7 +96,9 @@ invocation:
 
 ### 고르는 순서와 tier
 
-- 위가 우선이다. direct(1문장 답변·코드 변경 없음) → ohaiku(단순 탐색·요약) → osonnet(일반 질문·분석) → odebug(결함 증상) → oimprove(부채 정리) → oopus(복잡한 설계·분석) → ok 파이프라인(실제 수정·구현).
+- direct 는 에이전트(서브·팀) 없이 메인이 도구 0~3회로 끝낼 수 있을 때만 고른다. 다파일 조사·검증·분석·리뷰·병렬 조사처럼 에이전트에 맡길 일은 direct 금지이며, IDLE 이면 ok(조사·검증만이면 hint_tier, 범위가 작으면 o1) 또는 o1~o5 중 오케스트레이터 레벨을 반드시 정해 호출한다. direct 뒤 Agent 호출은 F-IDLE-SPAWN hook 이 막는다.
+- ohaiku·osonnet·oopus·oteam·odebug 는 IDLE 자율 후보가 아니라 사용자 슬래시 전용이며 자유 문장에서는 엔진이 ok 로 바꿔 준다(oimprove 는 spawn 이 없어 IDLE 자율 후보로 유지). oroof 는 사용자 /oroof 또는 반복 작업 감지 입력일 때만 고르고 그 밖의 반복 요청은 ok 로 보낸다.
+- 위가 우선이다. direct(에이전트 없이 끝나는 1문장 답변·코드 변경 없음) → ohaiku(단순 탐색·요약) → osonnet(일반 질문·분석) → odebug(결함 증상) → oimprove(부채 정리) → oopus(복잡한 설계·분석) → ok 파이프라인(실제 수정·구현).
 - tier 는 1~3 파일·20~50줄 o2, 4파일 이상 또는 50~500줄 o3, 500줄 이상 또는 아키텍처 변경 o4, 1500줄 이상 또는 전면 변경 o5 다. 흐리면 ok(hint_tier 전달)를 고른다.
 
 ### 자율실행 정책 (옵션 C) 요지

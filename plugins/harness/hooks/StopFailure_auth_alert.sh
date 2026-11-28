@@ -5,10 +5,15 @@
 # 발송 조건: error 가 authentication_failed 또는 oauth_org_not_allowed 일 때만(matcher 와 별개로 재확인).
 # 중복 방지: 자기 session-env/<session_id>/auth_alert_ts 마커 10분 이내면 무동작.
 # 환경변수: AUTH_ALERT_DRYRUN=1 이면 실제 발송·마커 기록 없이 판정과 페이로드만 출력한다.
-# 항상 exit 0. 실패는 logs/auth_alert.log 에 1줄. 본문에 토큰·UUID·경로를 넣지 않는다.
+# 항상 exit 0. 실패는 logs/auth_alert.log(release 판 트리에서는 <하네스 홈>/logs) 에 1줄. 본문에 토큰·UUID·경로를 넣지 않는다.
 
 HOOK_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 LOG_DIR="$HOOK_DIR/logs"
+# legacy 는 위 리터럴 그대로, release(판 트리) 일 때만 해석 모듈 값(<하네스 홈>/logs). 해석 실패 시 리터럴(B3, ADR-092).
+_AA_M=
+if [ -f "$HOOK_DIR/lib/harness_paths.sh" ] && . "$HOOK_DIR/lib/harness_paths.sh" 2>/dev/null && hp_mode -v _AA_M 2>/dev/null && [ "$_AA_M" = release ]; then
+  hp_logs_dir -v LOG_DIR 2>/dev/null || LOG_DIR="$HOOK_DIR/logs"
+fi
 LOG="$LOG_DIR/auth_alert.log"
 DRY="${AUTH_ALERT_DRYRUN:-0}"
 
@@ -24,7 +29,7 @@ _rate_main() {
   case "$puid" in ''|*[!A-Za-z0-9_-]*) puid="$sid" ;; esac
   base="$cfg/session-env/$puid"
   who="${aid%%@*}"
-  who=$(printf '%s' "$who" | tr -dc 'A-Za-z0-9_.가-힣-' | head -c 40)
+  who=$(printf '%s' "$who" | python3 -I -c 'import re,sys;s="".join(re.findall(r"[A-Za-z0-9_.\uAC00-\uD7A3-]",sys.stdin.read()));print(s.encode()[:40].decode("utf-8","ignore"),end="")')
   if [ -z "$who" ]; then
     if [ "$puid" != "$sid" ]; then who="팀원"; else who="main"; fi
   fi

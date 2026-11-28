@@ -321,6 +321,39 @@ def _error(code: str, message: str, **kwargs) -> dict:
     return result
 
 
+# ── 세션 식별자 허용 목록 (oio-rs 선행 7, Rust 판 tools_session.rs bad_name_component 와 같은 규칙) ──
+# 거부 목록으로는 "." 처럼 sessions 폴더 자신을 가리키는 값을 놓친다(session_end(".") 가 다른 세션 메타를 지울 수 있음).
+MAX_NAME_LEN = 128
+
+
+def _bad_session_name(s: str) -> str | None:
+    """폴더 이름 한 칸 검사 — 영숫자·'_'·'-'·'.' 만, 빈 값·선행 '.'('.'·'..' 포함)·128바이트 초과 거부. 문제 사유 또는 None."""
+    if not isinstance(s, str) or s == "":
+        return "빈 값"
+    b = s.encode("utf-8", "surrogatepass")
+    if len(b) > MAX_NAME_LEN:
+        return "128바이트를 넘는 값"
+    if s.startswith("."):
+        return "선행 '.'"
+    if not all((48 <= c <= 57) or (65 <= c <= 90) or (97 <= c <= 122) or c in (95, 45, 46) for c in b):
+        return "영숫자·'_'·'-'·'.' 밖의 문자"
+    return None
+
+
+def validate_session_name(field: str, value) -> dict | None:
+    """세션 식별자 진입 검사. 빈 값은 MISSING_PARAM, 허용 목록 밖은 INVALID_PARAM, 통과는 None."""
+    if value is None or value == "":
+        return _error("MISSING_PARAM", f"{field} 는 필수입니다")
+    why = _bad_session_name(value)
+    if why:
+        return _error(
+            "INVALID_PARAM",
+            f"{field} 에 쓸 수 없는 값입니다({why}): {value!r}",
+            suggestion="영숫자·'_'·'-'·'.' 로 된 세션 식별자(예: UUID)를 넘기세요. 선행 '.' 은 쓸 수 없습니다",
+        )
+    return None
+
+
 # ══════════════════════════════════════════════════════════════════
 #  Lock 기본 연산
 # ══════════════════════════════════════════════════════════════════
@@ -746,6 +779,9 @@ def session_begin(session_id: str, files: list,
     Returns:
         성공/실패 dict (acquired, queued, conflicts 포함)
     """
+    _bad = validate_session_name("session_id", session_id)
+    if _bad:
+        return _bad
     files = [os.path.abspath(f) for f in files]
     now = int(time.time())
     deadline = now + wait_seconds
@@ -937,6 +973,9 @@ def session_end(session_id: str) -> dict:
     Returns:
         성공 시 released_files + transferred 목록, 실패 시 에러
     """
+    _bad = validate_session_name("session_id", session_id)
+    if _bad:
+        return _bad
     try:
         # ── Phase A: lock-free 스냅샷 (v2 P0 / L-362 준수) ──
         # TOCTOU는 Phase C owner 재확인으로 방어

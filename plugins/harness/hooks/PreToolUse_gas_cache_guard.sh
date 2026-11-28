@@ -276,6 +276,7 @@ case "$TOOL_NAME" in
     # ④ (사이클219 C4) 명령이 실행하는 스크립트 파일 본문 — bash|sh|source|.|python3 등 + 파일, ./x·/abs/x 직접 실행.
     #   lib/gas_cache_script_scan.py 가 파일을 찾아(깊이 2·16개·256KB) 셸 본문은 전처리해 넘기고, 인터프리터 본문은 직접 판정한다.
     #   허용: 판정 CLI(lib/goal_autoscript_run.sh)·tests/test_gas_*.sh. 도우미 시간 초과·오류는 통과(fail-open, 잔존 한계).
+    #   [C5 D-21] 판정 CLI 는 이 트리 CLI 와 바이트가 같은 사본, AI 원본 저장소 작업 트리의 추적·HEAD 동일 파일도 허용한다(도우미 allowed_same·_ai_cmn).
     #   fail-open 이유: 이 ④ 는 간접화 보강용 추가 검사다. 도우미 장애(파이썬 부재·2초 초과)로 정상 명령까지 막으면 모든 bash_exec 가 멈추므로, 장애 시에는 기존 ①~③ 판정만 남기고 통과시킨다(계획 D5).
     # [사이클220 D5] 명령 문자열 자체의 조립(`g=gas; …${g}_cache`·`\x5f`·`base64 -d | sh`)도 도우미가 파생 본문으로 풀어 판정한다.
     #   사전 필터 _GC_DER_RE(cache·base64·\xHH·\NNN)에 걸릴 때만 도우미를 부른다 — 그 밖의 명령은 종전과 같은 비용.

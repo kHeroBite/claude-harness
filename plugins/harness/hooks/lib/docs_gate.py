@@ -23,6 +23,7 @@
 """
 import fnmatch
 import json
+import posixpath
 import os
 import subprocess
 import sys
@@ -72,11 +73,18 @@ def 아무거나_일치(경로, 패턴들):
 
 
 def git(root, *args):
-    """git 명령 실행. 실패·시간 초과 시 None."""
+    """git 명령 실행. 실패·시간 초과 시 None.
+
+    [D-24 2026-11-26] 이 모듈의 git 호출(status·diff·ls-files·log·rev-parse 등)은 전부 읽기 전용이다.
+    --no-optional-locks 와 GIT_OPTIONAL_LOCKS=0 으로 색인 갱신용 index.lock 을 잡지 않게 해, 시간 초과로 죽어도 lock 이 남지 않는다.
+    [d93 2026-11-28] D-93: 단 작업 트리 git diff 는 선택 잠금 끔과 무관하게 index.lock 을 잡는다(git 2.43 실측). 그래서 시간 초과는
+    SIGTERM 먼저 보내 git 이 lock 을 지우게 하고 2초 뒤에만 SIGKILL 한다. 바깥 timeout 은 예비다.
+    """
     try:
         r = subprocess.run(
-            ["git", "-C", root, "-c", "core.quotepath=false"] + list(args),
-            capture_output=True, timeout=GIT_TIMEOUT,
+            ["timeout", "-k", "2", str(GIT_TIMEOUT), "git", "--no-optional-locks", "-C", root, "-c", "core.quotepath=false"]
+            + list(args),
+            capture_output=True, timeout=GIT_TIMEOUT + 5, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -113,10 +121,12 @@ def 설정_로드(경고):
 
 
 def 프로젝트_설정_로드(root, 경고):
-    """<루트>/.claude/docs_gate.json — 배열은 기본값에 추가, enabled:false 면 전체 통과."""
+    """<루트>/.harness/docs_gate.json(새 위치, BP) → 없으면 <루트>/.claude/docs_gate.json(옛 위치) — 배열은 기본값에 추가, enabled:false 면 전체 통과."""
     p = {"enabled": True, "code_globs": [], "schema_globs": [], "ignore_globs": [], "docs": dict(기본_문서),
          "canon": dict(기본_정본)}
-    경로 = os.path.join(root, ".claude", "docs_gate.json")
+    경로 = os.path.join(root, ".harness", "docs_gate.json")  # [D14-MONOREPO·BP 2026-11-26] 새 위치 우선
+    if not os.path.isfile(경로):
+        경로 = os.path.join(root, ".claude", "docs_gate.json")  # 옛 위치 폴백(이중 읽기)
     if not os.path.isfile(경로):
         return p
     try:
@@ -125,7 +135,7 @@ def 프로젝트_설정_로드(root, 경고):
         if not isinstance(d, dict):
             raise ValueError("객체가 아님")
     except (OSError, ValueError) as e:
-        경고.append("프로젝트 설정 .claude/docs_gate.json 파싱 실패 — 덮어쓰기를 무시합니다 (%s)" % e)
+        경고.append("프로젝트 설정 %s 파싱 실패 — 덮어쓰기를 무시합니다 (%s)" % (os.path.relpath(경로, root), e))
         return p
     if d.get("enabled") is False:
         p["enabled"] = False
@@ -352,6 +362,38 @@ def _경로_합집합(*목록들):
             본.add(p)
             결과.append((st, p))
     return 결과
+
+
+def _하위_프로젝트(cwd, top):
+    """[D14-MONOREPO 2026-11-26] 모노레포 하위 프로젝트의 저장소 루트 기준 상대경로. 저장소 루트가 프로젝트면 "".
+
+    cwd 에서 저장소 루트(top) 직전까지 올라가며 자체 .claude/ 폴더 또는 .harness/docs_gate.json 을 가진
+    가장 가까운 폴더를 고른다(하위 프로젝트 이름 규칙과 같은 기준). cwd 가 top 밖이거나 실패하면 ""(종전 동작).
+    """
+    try:
+        t = os.path.realpath(top)
+        d = os.path.realpath(cwd)
+    except (OSError, ValueError):
+        return ""
+    if d != t and not d.startswith(t + os.sep):
+        return ""
+    while d != t and d.startswith(t + os.sep):
+        if os.path.isdir(os.path.join(d, ".claude")) or os.path.isfile(os.path.join(d, ".harness", "docs_gate.json")):
+            return os.path.relpath(d, t).replace(os.sep, "/")
+        d = os.path.dirname(d)
+    return ""
+
+
+def _프로젝트_기준_경로(변경, sub):
+    """[D14-MONOREPO] 저장소 루트 기준 변경 경로를 하위 프로젝트 기준으로 바꾼다.
+
+    프로젝트 안은 접두를 떼고(plan/x.md), 프로젝트 밖은 '../' 꼴 상대경로가 되어 프로젝트 문서·정본 경로와 겹치지 않는다
+    (밖의 코드 변경도 코드 변경으로 계속 센다 — 종전보다 느슨해지지 않음).
+    """
+    if not sub:
+        return 변경
+    pre = sub + "/"
+    return [(st, p[len(pre):] if p.startswith(pre) else posixpath.relpath(p, sub)) for st, p in 변경]
 
 
 def 분류(변경, 프로젝트):
@@ -670,7 +712,8 @@ def 판정(session_dir, cwd, phase):
     if not top:
         return 통과("NO_GIT")
     root = top.strip()
-    프로젝트 = 프로젝트_설정_로드(root, 경고)
+    sub = _하위_프로젝트(cwd, root)  # [D14-MONOREPO] 모노레포 하위 프로젝트(저장소 루트가 프로젝트면 "")
+    프로젝트 = 프로젝트_설정_로드(os.path.join(root, sub) if sub else root, 경고)
     if not 프로젝트["enabled"]:
         return 통과("DISABLED_BY_PROJECT")
     pst = 사이클_시작_시각(session_dir)
@@ -697,6 +740,10 @@ def 판정(session_dir, cwd, phase):
         return 통과("GIT_DIFF_FAIL", "[docs_gate] git diff 실패로 문서 갱신 판정을 건너뜁니다.")
     if 원본_추가:
         변경 = _경로_합집합(변경, 원본_추가)
+    proj = os.path.join(root, sub) if sub else root  # [D14-MONOREPO] 문서·정본 기준 폴더(worktree 채택 시 그 안의 같은 하위 폴더)
+    if sub:
+        변경 = _프로젝트_기준_경로(변경, sub)
+        로그(session_dir, "PROJECT_ROOT sub=%s proj=%s" % (sub, proj))
     code, schema, structural, 전체 = 분류(변경, 프로젝트)
     결과.update(code=code, schema=schema, structural=structural)
 
@@ -711,7 +758,7 @@ def 판정(session_dir, cwd, phase):
         if not 대상 or 모드 == "off":
             continue
         문서 = 프로젝트["docs"][문서키]
-        if not os.path.isfile(os.path.join(root, 문서)):
+        if not os.path.isfile(os.path.join(proj, 문서)):
             continue
         if 문서 in 전체:
             continue
@@ -727,11 +774,11 @@ def 판정(session_dir, cwd, phase):
     plan_root = 프로젝트["canon"]["plan_root"]
     plan_모드 = 실효_모드(설정["mode_plan"], phase)
     # [K6 TODO-004] 시작 조건 = canon_root.plan_active(plan root 폴더 AND index.json). 해석기 없음·실패는 종전(폴더만)
-    plan_시작 = os.path.isdir(os.path.join(root, plan_root))
+    plan_시작 = os.path.isdir(os.path.join(proj, plan_root))
     cr = _canon_root_모듈() if plan_모드 != "off" else None
     if cr is not None:
         try:
-            해석 = cr.resolve(root)
+            해석 = cr.resolve(proj)
             if 해석.get("plan_root_invalid"):
                 경고.append("[docs_gate] canon.plan_root 설정(%s)을 거부했습니다(절대경로·'..') — PLAN 판정을 건너뜁니다."
                           % 해석.get("plan_root"))

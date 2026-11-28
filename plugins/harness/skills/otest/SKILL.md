@@ -497,6 +497,11 @@ sweep (otest 마지막 — 결과 파일 저장·완료 통보 직전):
 역할 차이는 이렇다. stage_tmp 는 에이전트가 직접 쓰는 임시 파일 위치이고, 위 test_artifacts.py 는 시험 프로세스가 만드는 임시 파일 위치(TMPDIR 리디렉션)이다. 둘을 합치지 않는다.
 사이클 끝 ofinish 4-0a 가 `work/` 를 지운다. 이 안내는 문서 규칙이며 물리 강제는 없다.
 
+팀원은 자기 전용 임시 폴더를 쓴다. `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" ensure test --uuid ${UUID} --agent <자기 에이전트명>` 가 돌려준 `work/tmp/test/<자기 에이전트명>/` 한 곳에만 임시 파일을 둔다.
+- `work/` 직속에 임의 이름의 폴더·파일을 만들지 않는다. `work/` 직속은 `{에이전트명}_result.json`·`{에이전트명}_handoff.md`·`respawn/`·규칙 문서처럼 정해진 보존물만 허용한다.
+- 결과·인계처럼 보존해야 하는 파일은 위 정해진 보존 경로에만 쓴다. 임시 폴더에 두면 정리 대상이 된다.
+- 작업을 마칠 때(완료 통보 직전) 자기 임시 폴더를 비운다. `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" clean test --uuid ${UUID} --agent <자기 에이전트명>` 를 쓴다. 다른 팀원·다른 세션의 임시 폴더는 읽지도 지우지도 않는다.
+
 ## 결과 파일 저장
 
 ```yaml
@@ -667,6 +672,7 @@ mcp__oio__file_write(
 ## 외부 의존성 단절 시 PARTIAL_PASS 절차 (L-RTX5070-36 — 2026-05-23)
 
 > GPU 서버 단절, Docker 무응답, 원격 환경 접근 불가 등 외부 의존성 단절 상황에서의 표준 처리 절차.
+> **웹 페이지 확인 대체 경로**: web-fetch 가 실패하거나 본문이 200자 미만이면 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/web_read_fallback.py" <URL>` 로 헤드리스 브라우저 렌더 본문을 읽는다. 로그인·입력은 하지 않으며 브라우저가 없으면 rc≠0 이다. rc=4(로그인·개인정보 폼 감지)면 재시도·우회하지 말고 사용자 확인 사항으로 남긴다.
 
 ### 상황 분류
 

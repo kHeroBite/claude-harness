@@ -536,6 +536,9 @@ odev 완료 후:
   0. checkpoint_기록_odev_완료: mcp__oio__bash_exec(command='bash ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/checkpoint_write.sh "${UUID}" "DEV_AGENT_DONE" "DEV" "" "odev-{N}" "완료"')
   0.5. 배정 범위 대조 (팀원 완료 보고 수신 후): `git -C <작업 폴더> diff --name-only <rollback_hash> | python3 <AI>/.claude/scripts/collab_board.py scope-check --assign $HOME/.claude/session-env/${UUID}/file_assignment.json --changed - [--agent odev-{N}]`
      - 미추적 신규 파일은 `git ls-files --others --exclude-standard` 결과를 함께 넘긴다. rc=1(FAIL)이면 배정 밖·중복 소유·다른 팀원 파일 변경이다. 해당 팀원에게 원인을 묻고 배정표를 고치거나 되돌린 뒤 otest 로 넘긴다.
+  0.7. work 용량 점검 (팀원 완료 보고 수신 후): `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py" --scope budget --uuid ${UUID} --agent odev-{N} --apply --fail-open` 를 실행한다. 결과는 세션 `logs/work_budget.json` 의 level(ok|warn|over)로 확인한다.
+     - 이 범위는 해당 팀원의 임시 폴더만 정리하고 보존 파일은 건드리지 않는다. rc≠0·timeout 이어도 기록만 하고 다음 단계로 진행한다(fail-open).
+     - level 이 warn 또는 over 이면 held·top 의 상위 항목을 다음 팀원 지시에 한 줄로 알린다.
   1. 각 odev에 shutdown_with_verify 실행 (ok/references/SHUTDOWN_PROTOCOL.md "shutdown_with_verify 절차" 참조 — ok SKILL.md "shutdown_with_verify"에도 동일 정의)
   2. shutdown_sent 플래그 기록: 각 odev 에이전트 파일에 echo "shutdown_sent=true" >> $HOME/.claude/session-env/${UUID}/agents/odev-{N}
   2.7. pane 소멸 확인 + kill escalation (★ 필수 — L-362 — 2026-04-11):
@@ -751,6 +754,7 @@ otest 완료 후:
 
 spawn_직전 (진입 기반):
   1. 상태 전파: mcp__oio__session_state(uuid="${UUID}", key="state", value="DONE")
+  1b. 반영 예고 (이번 사이클이 공용 자산을 live 반영·push 할 때만, odone spawn 과 같은 턴): 메인은 같은 프로젝트 세션에 반영 예고 SendMessage 만 보내고(메인은 PLAN~DONE 중 셸 차단), announce 는 odone 팀원이 첫 행동으로 실행하게 spawn 지시문에 적는다: `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/peer_wait.py" --session "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}" announce --minutes 10` 을 실행한다(10분 대기가 odone·ofinish 와 겹친다). push 직전 `wait --max 80` 을 rc 0 이 될 때까지 반복하며, 재예고·대기 요청 수신 시 반영 금지·wt_lib gated 절차 유지 등 운용 규칙은 ofinish SKILL.md "반영 예고 대기" 절이 정본이다.
 
 실행: Agent(subagent_type="general-purpose", team_name="{팀명}", name="odone-1", model="sonnet", mode="bypassPermissions", prompt="...")
 # ⚠️ 필수: team_name= 파라미터 반드시 포함. 누락 시 hook 차단됨. 팀은 첫 Agent 호출 시 자동 생성되며 소멸하지 않으므로 별도 사전 생성 불필요.
@@ -967,6 +971,19 @@ print(json.dumps(pick))"
           (batch_transition.py 2PC 는 from→to 단일 전이용이므로 병렬 집합에는 쓰지 않는다. 원자성은 phase_batch.lock + 파일 단위 원자 쓰기로 대신한다)
        f. 실패: 실패 batch 만 reroute_count_batch_{b} +1 → 역라우팅(해당 batch odev 재spawn). 성공한 batch 는 done 처리 유지
        g. 4.5단계 절차 2번으로 재진입 → 3.5 재계산(새로 READY 가 된 batch 포함)
+
+    3.7. batch 경계 정리 (한 batch 또는 병렬 집합의 odone 이 끝나고 다음 batch 를 spawn 하기 전, 메인이 자기 세션에서 1회):
+       `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py" --scope budget --uuid ${UUID} --apply --fail-open` 를 실행한다(`--agent` 를 생략하면 끝난 팀원·죽은 팀원·재생성 폴더를 한 번에 판정한다).
+       `--scope budget` 은 `--uuid` 로 준 자기 세션만 다루며 다른 세션 폴더는 건드리지 않는다.
+       결과 `logs/work_budget.json` 의 level 이 warn·over 이면 `notice` 를 진행 배너에 1줄 덧붙인다. 실패해도 진행한다(fail-open).
+       빌드가 많은 batch 는 동시 빌드 3개 이상 경고(등록된 세션부터)와 `/mnt/c` 여유 15GB 미만 경고를 함께 확인한다.
+
+    3.8. batch 완료 표식 (D-42 — batch N 의 odone 통과 직후, 마지막 batch 포함, 병렬 집합이면 batch 마다 1줄):
+       a. `plans/phase_batch_done.jsonl` 에 1줄을 덧붙인다(덮어쓰기 금지). 형식 `{"conv_id":"<지금 conv_id 파일 값>","batch":N,"ts":"<ISO 시각>"}`.
+          mcp__oio__bash_exec(command='SD=$HOME/.claude/session-env/${UUID}; printf "{\"conv_id\":\"%s\",\"batch\":%d,\"ts\":\"%s\"}\n" "$(tr -d "[:space:]" < $SD/conv_id)" N "$(date -Iseconds)" >> $SD/plans/phase_batch_done.jsonl')
+       b. `current_phase_batch` 에 N 을 쓴다(마지막 batch 는 total). 병렬 집합이면 3.6.e 의 값(미완료 최소값, 없으면 total)을 쓴다.
+       c. 이유: oto 완주 가드 F-OTO-10 은 current_phase_batch 를 읽지 못하면 이 파일에 현재 conv_id 로 batch 1..total 이 모두 있을 때만 IDLE 전이를 통과시킨다. 빠뜨리면 다 끝낸 사이클도 차단된다(거짓 차단, 2026-11-27 실측 1/5).
+       d. 이 파일은 plans/ 아래라 ofinish 정리(flags 단계)가 지우지 않는다(C6-52 시험 실측). 진입 보관(pipeline_entry_archive.sh)도 옮기지 않지만, 가드는 현재 conv_id 줄만 세므로 지난 사이클 줄은 판정에 쓰이지 않는다.
 
     4. 다음 batch 자동 진행 (2PC 트랜잭션 — v2 B-1 — 병렬 집합 크기 1 일 때):
        0. [사전 교차 불변식 검증] (AC-25/26/27/33):
@@ -1270,6 +1287,12 @@ except Exception as e:
 - 단계 전이나 결정 변경이 이미 작업 중인 특정 팀원에게 영향을 줄 때만, 리드가 그 팀원에게 SendMessage 1건으로 바뀐 내용과 근거를 먼저 알린다.
 - 메시지를 무조건 늘리지 않는다. 영향 팀원이 있는 일이 생겼을 때만 보낸다.
 - 근거는 Anthropic "Building agents: When to fold subagents into your main agent loop"(2026-10-22)이며, 이 글은 인계(handoff) 때 정보가 손실되는 것을 원인으로 지목한다.
+- 보충 대상 이벤트는 단계 전환, 계획·결정 변경, 다른 팀원 산출물 확정(영향 있을 때), 판정기·acceptance·goal 계약 변경, 요청 정정·철회 5종이다.
+- 메시지는 변경점 / 이유 / 영향 파일 / 팀원이 할 일(없으면 "계속") 4항을 1건에 담는다.
+- 재송신·정정은 같은 요청을 다시 보내기 전에 이전 송신 시각과 팀원 상태(run·idle)를 확인한다. 재송신은 spawn_ack 미소비 경보 뒤나 내용이 바뀐 정정일 때만 하고, 첫 줄에 `[재송신 — 이전 HH:MM 과 동일]` 또는 `[정정 — 바뀐 점]` 을 쓴다. 이 hook 경고(multi_task_assign_guard)는 접두가 있으면 울리지 않는다.
+- 판정기(*_gate.py 류 자동 판정 스크립트)·goal.json·acceptance_criteria.json·가드·보호 파일 변경은 리드가 직접 하거나 리드 승인 뒤에만 한다.
+- 연결 쌍 직접 통지(제한)는 리드가 배정 메시지에 "연결: A→B (A 의 <산출물> 확정을 B 가 기다림)" 으로 선언한 쌍에 한해 A 가 확정·인터페이스 변경 같은 사실 1줄을 B 에게 SendMessage 하고, 같은 내용을 자기 team-lead 보고에 합본한다. 소유권·범위·결정 변경은 직접 합의하지 않고 리드 승인을 받는다. 별도 확인 왕복을 만들지 않는다.
+- 보강 근거는 2026-11-28 세션 실측 3건(중복 송신·요청 놓침·판정기 임의 변경)이다.
 
 ### 완료 = 즉시 shutdown 원칙
 

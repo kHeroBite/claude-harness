@@ -17,7 +17,10 @@
 
 trap 'exit 0' ERR
 HOOKS_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
-[[ -f "$HOOKS_DIR/DISABLE_SNAPSHOT_GATE" || -f "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_SNAPSHOT_GATE" ]] && exit 0
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_SNAPSHOT_GATE "self:$HOOKS_DIR" 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="$HOOKS_DIR/DISABLE_SNAPSHOT_GATE"
+_HP_SW2=; hp_switch_file -v _HP_SW2 DISABLE_SNAPSHOT_GATE home 2>/dev/null && [ -n "$_HP_SW2" ] || _HP_SW2="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_SNAPSHOT_GATE"
+[[ -f "$_HP_SW1" || -f "$_HP_SW2" ]] && exit 0
 
 INPUT=$(timeout 5 cat 2>/dev/null) || exit 0
 # 값싼 사전 필터: UPDATE/DELETE 단어도, 스크립트 파일 언급도 없으면 즉시 통과

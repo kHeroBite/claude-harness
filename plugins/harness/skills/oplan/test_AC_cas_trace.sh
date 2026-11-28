@@ -16,8 +16,8 @@
 set -euo pipefail
 
 # ── 기본 경로 설정
-AI_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-CAS_BIN="${CAS_BIN:-${AI_ROOT}/bin/claude-as}"
+AI_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
+CAS_BIN="${CAS_BIN:-${AI_ROOT}/src/bin/claude-as}"
 MOCK_BIN="${MOCK_BIN:-${AI_ROOT}/scripts/cas-mock-claude.sh}"
 LOG="${HOME}/.claude/cas_debug.log"
 PASS=0

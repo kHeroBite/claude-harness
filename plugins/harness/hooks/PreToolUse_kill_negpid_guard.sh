@@ -9,8 +9,11 @@
 
 trap 'exit 0' ERR
 HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
-[[ -f "$HERE/DISABLE_KILL_NEGPID_GUARD" ]] && exit 0
-[[ -f "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_KILL_NEGPID_GUARD" ]] && exit 0
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_KILL_NEGPID_GUARD "self:$HERE" 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="$HERE/DISABLE_KILL_NEGPID_GUARD"
+_HP_SW2=; hp_switch_file -v _HP_SW2 DISABLE_KILL_NEGPID_GUARD home 2>/dev/null && [ -n "$_HP_SW2" ] || _HP_SW2="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_KILL_NEGPID_GUARD"
+[[ -f "$_HP_SW1" ]] && exit 0
+[[ -f "$_HP_SW2" ]] && exit 0
 
 INPUT=$(timeout 3 cat 2>/dev/null) || exit 0
 case "$INPUT" in

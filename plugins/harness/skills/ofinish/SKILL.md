@@ -65,6 +65,27 @@ shutdown_책임_통합 (L-193/L-214):
 
 ## 실행 절차
 
+### Step 0.4: o1/o2 경량 경로 배포 시험 준비
+
+tier 가 O1·O2 인 사이클에서만 Step 0.5 앞에 수행한다. O3~O5 는 otest·DONE 전이에서 이미 배포 시험 게이트를 거치므로 건너뛴다.
+
+```yaml
+적용_판정 (메인이 1회 확인):
+  - 프로젝트 루트에 .claude/deploy_test_gate.json 이 있다.
+  - HEAD 판 설정의 applies_tiers 에 현재 tier(O1 또는 O2)가 있다. applies_tiers 키가 없으면 전 tier(O1~O5)로 본다.
+  - 위 두 조건 중 하나라도 아니면 이 절을 건너뛰고 Step 0.5 로 간다(설정 없는 프로젝트·opt-in 전 프로젝트는 종전과 같다).
+수행 (적용 대상일 때):
+  1. 그 프로젝트 INFRA.md 의 배포 규약대로 개발 배포 → QA 승격 → QA 시험을 한다. 명령·서버값은 INFRA.md 에서 읽고 이 스킬에 옮겨 적지 않는다.
+  2. QA 시험 결과를 세션 evidence/qa_test_done 에 남긴다. 첫 줄은 PASS 여야 한다(SKIPPED·NOT_RUN 은 통과가 아니다).
+  3. 그다음 Step 0.5 FINISH 전이로 간다. done_gate 4-7 이 코어(deploy_test_gate.py)로 probe 를 다시 계산해 판정한다.
+차단_시:
+  - FINISH 전이가 막히면 state 는 그대로(DONE 등)다. 해소는 ① 배포·QA 시험을 보완해 같은 전이를 재시도, ② 정말 불가하면 사용자가 /odtgwaiver <사유> 를 직접 입력하는 것뿐이다.
+  - 에이전트가 면제 표식을 쓰거나 force·다른 도구로 state 를 바꾸는 우회는 금지다(L-597). 자율 세션은 보류로 보고한다.
+FINISH_뒤_IDLE (Step 8 과 연결):
+  - O1·O2 는 Step 8 의 IDLE 전이(현재 state=FINISH 일 때만)에서도 done_gate 가 코어를 `--value IDLE` 로 한 번 더 부른다. FINISH 통과 때 코어가 남긴 통과 표식(logs/gas_cache/dtg-finish-<해시>.res, tier·대상 경로 요약)과 지금 요약이 같으면 통과하고, Step 7.5 커밋 등으로 대상 경로가 더 바뀌었으면 FINISH 와 같은 전체 판정(QA 마커·probe)을 한다. 표식이 없거나 tier 를 모르면 전체 판정이다(fail-closed).
+  - 표식 비교라 Step 4 의 evidence 정리 뒤에도 결과가 같고, classification·docs_gate_tier 가 지워진 재시도도 표식 tier 로 같은 결과를 낸다. EARLY_TERM→IDLE 은 종전대로 통과한다.
+```
+
 ### Step 0.5: pipeline_state → FINISH 전환
 
 ```yaml
@@ -147,16 +168,28 @@ Step_1.5 (o1/o2 경량 교훈 — tier=o1/o2에서만 실행):
 
 ### Step 2: 에이전트 통계
 
-> **순차 실행 필수 (L-197)**: Step 2~7은 반드시 **각각 별도 도구 호출**로 순차 실행. 병렬 호출 절대 금지.
+> **순차 실행 필수 (L-197)**: 도구 호출을 **병렬로 보내지 않는다**. 쓰기·상태 전이(session_state·file_write·goal 3c·SendMessage·TaskStop)는 계속 **각각 별도 도구 호출**이다. 읽기 전용 확인과 `--scope finish` 같은 순차 묶음은 한 번의 셸 호출로 줄인다(아래 "L-197 판단 근거").
 
 ```yaml
-step2_에이전트_통계:
-  도구: mcp__oio__file_read (단독 실행 — 실패 가능성 있음, 이후 Step과 병렬 금지)
-  경로: ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/agent_stats.json
-  출력: "📊 에이전트 발동 통계 — team={n} sub={n} task={n}"
-  실패_시: "통계 파일 없음" 출력 + 스킵
+step2_에이전트_통계 (Step 2·3·3.5 확인 = 읽기 전용 셸 1회 묶음):
+  도구: mcp__oio__bash_exec 1회 (읽기 전용, 파일 부재는 정상)
+  명령: |
+    SD="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}"
+    echo "== agent_stats"; cat "$SD/agent_stats.json" 2>/dev/null
+    echo "== phase_batches"; cat "$SD/phase_batches.json" 2>/dev/null
+    echo "== current_phase_batch"; cat "$SD/current_phase_batch" 2>/dev/null
+    echo "== next_action"; cat "$SD/next_action.json" 2>/dev/null
+    echo "== goal_locked"; jq -r '.locked // false' "$SD/goal.json" 2>/dev/null
+  출력: "📊 에이전트 발동 통계 — team={n} sub={n} task={n}" (agent_stats 가 없으면 "통계 파일 없음" 출력 + 스킵)
+  이어서: phase_batches·next_action 이 없으면 Step 3·3.5 는 이 출력만으로 통과 판정한다(추가 호출 없음).
 
 ```
+
+#### L-197 판단 근거
+
+- L-197 의 위험은 **여러 도구 호출을 병렬로 보냈을 때 하나의 실패가 나머지를 함께 취소시키는 것**이다.
+- 한 번의 셸 호출 안에서 단계를 순차 실행하고 단계마다 rc 를 따로 잡아 다음 단계를 막지 않으면(fail-open) 연쇄 실패가 생기지 않으므로 L-197 의 취지에 맞는다. 읽기 전용 묶음과 `harness_cleanup.py --scope finish` 가 여기에 해당한다.
+- 쓰기·상태 전이(session_state·file_write·goal 3c·SendMessage·TaskStop)는 계속 개별 도구 호출이며, 병렬 호출 금지는 그대로 유지한다.
 
 ### Step 3: 잔여 Phase 자동 진행
 
@@ -246,6 +279,10 @@ step3_잔여_Phase_Batch_안전망 (백업 — 주 루프는 ok_pipeline 4.5단�
        c. 다음 batch의 file_assignment 로딩 (phase_batches.json에서 추출)
        d. state → DEV: mcp__oio__session_state(uuid="${UUID}", key="state", value="DEV")
        e. odev 재spawn → otest → odone → ofinish 반복
+       e+. batch 완료 표식 (D-42 — batch N 의 odone 통과 직후, 마지막 batch 포함):
+          `plans/phase_batch_done.jsonl` 에 `{"conv_id":"<지금 conv_id 파일 값>","batch":N,"ts":"<ISO 시각>"}` 1줄을 덧붙이고(덮어쓰기 금지),
+          `current_phase_batch` 에 N 을 쓴다. 명령 꼴은 ok_pipeline 4.5단계 3.8 과 같다.
+          oto 완주 가드 F-OTO-10 은 current_phase_batch 를 읽지 못하면 이 파일에 현재 conv_id 로 batch 1..total 이 모두 있을 때만 IDLE 을 통과시킨다(빠뜨리면 거짓 차단).
        f. ofinish 재진입 시 다시 Step 3에서 다음 batch 체크
     4. 다음 Phase 없음:
        → Step 4 (최종 마무리)
@@ -288,12 +325,13 @@ step3_5_next_action_autoloop:
   ofinish_동작 (자동 감지·소비):
     0. goal.json 조건부 hard gate 체크:
        # 조건: goal.json 존재 AND locked==true 일 때만 강제. 그 외 → 1번으로 진행.
+       # locked 가 true 가 아니면 실행하지 않는다(직전 사이클 77초는 규칙 밖 실행). goal_verdict.py run 은 locked=false 면 `SKIP locked=false` rc 0 으로 즉시 끝난다.
        _GOAL="${SESSION_DIR}/goal.json"
        if [ -f "$_GOAL" ] && [ "$(jq -r '.locked // false' "$_GOAL" 2>/dev/null)" = "true" ]; then
-         # goal.acceptance 판정은 공용 CLI 한 곳에서만 한다 (세션 경로 재매핑·UNDET 처리 포함)
-         # CLI 가 GOAL_SESSION_DIR(goal.json 디렉터리)·GOAL_UUID 를 auto_script 에 넘긴다
-         # ofinish 는 odone 이후이므로 --before-stage 없이 valid_after:"odone" 항목까지 전부 판정한다 (otest_verify 는 --before-stage odone)
-         bash "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/goal_autoscript_run.sh" --goal "$_GOAL"; _GRC=$?
+         # goal.acceptance 판정은 goal_verdict.py 한 곳에서만 한다. 실행부는 goal_autoscript_run.sh 그대로(세션 경로 재매핑·UNDET 처리 포함)
+         # ofinish 는 odone 이후이므로 --before-stage 없이 valid_after:"odone" 항목까지 전부 판정한다
+         # otest_verify 가 남긴 판정 기록(goal_verdict.json)이 신선하면(바뀐 경로가 문서 허용 목록뿐) kind=test 통과 항목은 재사용하고 나머지만 재판정한다. 기록이 없거나 손상·코드 변경이면 전체 판정으로 떨어진다(통과 쪽 폴백 없음).
+         python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/goal_verdict.py" run --goal "$_GOAL" --repo "<작업 저장소 루트>"; _GRC=$?
          # rc 가 0 이 아니면 전부 미통과 (1=미달, 3=판정불가·비정상, 127=lib 부재, 그 외=비정상)
          # rc=0 은 전 항목 PASS, 또는 open 0건에 전부 blocked(ALLBLOCKED)일 때다.
          if [ "$_GRC" -ne 0 ]; then
@@ -367,16 +405,20 @@ step3_5_next_action_autoloop:
     - 사용자가 /oinit 호출 시 즉시 중단 (UserPromptSubmit hook 또는 메인 판단)
 ```
 
-### Step 4: 임시 파일 삭제
+### Step 4: 임시 파일 삭제 (`--scope finish` 1회)
 
 ```yaml
 step4_임시파일_삭제:
-  도구: mcp__oio__bash_exec
-  # → 삭제 목록 전체: [references/CLEANUP_FILES.md](references/CLEANUP_FILES.md) "Step 4 임시파일 삭제 목록"
-  요약: Step 4-0a harness_cleanup.py 승격+자기 세션 정리, 4-0b 죽은 세션 자동 회수(승인 표식 있을 때만, 없으면 no-op), 4-0c 저장소 untracked __pycache__ 정리, 4-1 기존 삭제 목록(상태/플래그 파일+agents/evidence/panes/compact/work) — 상세 CLEANUP_FILES.md
-  gc: Step 4-0d 가 `harness_cleanup.py --scope gc --uuid ${UUID} --project "<프로젝트 루트>" --apply --budget 20 --fail-open` 로 이번 사이클 군더더기를 정리한다(odone_cleanup 9번 dry-run 과 같은 판정 재실행). 결과는 logs/gc_report.json 에 남는다. 장부 hook 이 settings.json 미등록이면 장부가 비어 대상 0건이 정상이다.
-  임시폴더_현황: 4-0a 가 `work/` 를 통째 지우기 전에 임시 폴더 현황을 남긴다. `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" list --json --uuid ${UUID} > "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/logs/stage_tmp_report.json"` 를 실행한다. 실패(rc≠0)해도 4-0a 로 진행하고(fail-open) 배너에 사유를 적는다.
-  순서: stage_tmp list → 4-0a → 4-0b → 4-0c → 4-0d → 4-1 을 순차 실행한다. 4-0a~4-0d 는 --fail-open 이며 rc·timeout 과 무관하게 4-1 로 진행한다(gc 실패가 종료를 막지 않는다).
+  도구: mcp__oio__bash_exec 1회 (timeout_ms=100000, working_dir 는 프로젝트 루트)
+  # → 단계 판정·보존 정책 상세: [references/CLEANUP_FILES.md](references/CLEANUP_FILES.md) "Step 4 임시파일 삭제 목록"
+  명령: |
+    python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py" --scope finish --uuid ${UUID} --project "<프로젝트 루트>" --apply --fail-open --budget 85
+  단계(이 순서 고정, 하위 프로세스로 각각 실행·fail-open): stage_tmp → budget → self → sessions → repo → gc → flags → ledger
+    - stage_tmp: 임시 폴더 현황(logs/stage_tmp_report.json), budget: work 크기(logs/work_budget.json), self·sessions·repo·gc: 기존 4-0a~4-0d 와 같은 판정, flags: 상태/플래그 파일·agents·evidence·panes·compact·work 삭제(state 첫 토큰이 FINISH 가 아니면 skipped, ROOF 중에는 evidence/ 를 통째 보존 — D-41), ledger: 장부 보고(logs/ledger_report.json)
+  보고: logs/finish_report.json = stages[{name,rc,elapsed_sec,timed_out,skipped,note}] + banner{gc·장부·임시 폴더·work 크기}. stdout 마지막 줄은 `FINISH stages=8 ok=N fail=N skipped=N elapsed=Xs report=<경로>`.
+  재개_규칙: finish_report.json 에서 `skipped: deadline` 이거나 `timed_out: true` 인 단계가 있으면 그 단계들을 `--stages <이름,…>` 로 **1회 더** 실행한다(예 `--scope finish ... --stages gc,ledger`). 그래도 남으면 배너에 skip_reason 으로 보고하고 진행한다(fail-open, 3회째 재시도 금지).
+  진행_조건: rc·timeout 과 무관하게 Step 5 로 진행한다(정리 실패가 종료를 막지 않는다). 개별 file_delete·dir_delete 호출 금지(flags 단계가 대신한다).
+  B9_이동_계획(보고 전용, finish 단계 아님): 하네스 정본 전환 B9(archive·캐시·백업·공유 상태를 하네스 홈으로 옮기는 일) 승인 전에는 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py" --b9-dry-run` 만 돌린다. 삭제·이동 0 이고 로그도 쓰지 않는다. 마지막 줄 `B9_DRYRUN deleted=0 moved=0 archive_match=<0|1> …` 의 archive 건수 대조·격리 후보·`/tmp/cc-<ID>` 고아 후보·죽은 등록 수를 사후 질문(B9 첫 실행 승인) 근거로 쓴다. ofinish 는 실제 이동·격리·삭제를 하지 않는다.
 
 ```
 
@@ -394,20 +436,24 @@ step5_종료_배너:
     | 변경 파일 수    | {git diff --stat}    |
     | 파이프라인 상태 | FINISH (IDLE 전환은 Step 8에서 완료) |
     | gc              | 정리: 삭제 {N} / 격리 {N} / 보류 {N} |
-    | 장부            | 생성 {N} / 수정 {N} / 삭제 {N} · 장부 밖 새 미추적 {N} |
-    | 임시 폴더       | 임시 파일 {N}건 (plan {N} / dev {N} / test {N} / done {N}, 합 {B}바이트) — 4-0a 에서 삭제됨 |
+    | 장부            | 생성 {N} / 수정 {N} / 삭제 {N} · 장부 밖 새 미추적 {N} · 셸 스캔 변경 {N} / 새 폴더 {N} |
+    | 임시 폴더       | 임시 파일 {N}건 (plan {N} / dev {N} / test {N} / done {N}, 합 {B}바이트) — Step 4 에서 삭제됨 |
+    | work 크기       | {B}바이트 ({수준}) — Step 4 전 측정 |
     ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     (보류가 1건 이상이면 표 아래에 보류 상위 5개를 "  - <경로> — <사유>" 로 나열한다)
-  데이터_수집:
-    커밋: git rev-parse --short HEAD
-    변경: git diff HEAD~1 --stat | tail -1
-    gc: $HOME/.claude/session-env/${UUID}/logs/gc_report.json 의 gc.deleted·gc.quarantined 중 applied=true 건수, gc.held 길이, gc.held 앞 5개 path·reason.
-      파일 부재·파싱 실패·gc.blocked 비어 있지 않음이면 표 행을 "gc | 정리: 건너뜀({사유})" 로 적는다. 장부 hook 미등록이면 0/0/0 이 정상이다. 배너 작성 실패가 종료를 막지 않는다.
-    장부: `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/file_ledger_report.py" --uuid ${UUID} --project "<프로젝트 루트>" --json` 를 실행해 `logs/ledger_report.json` 에 저장하고 counts 의 created·modified·deleted 와 untracked_new 건수를 장부 행에 적는다(이번 사이클 장부 목록).
-      note 에 `untracked_skipped` 가 있으면 장부 행 뒤에 `미추적 보완: 건너뜀(사유)` 를 붙인다. 실패하면 행을 `장부 | 보고: 건너뜀(사유)` 로 적으며 종료를 막지 않는다.
-      Step 5 는 4-0d 의 gc `--apply` 뒤라서 "장부 밖 새 미추적" 에는 gc 가 지우지 않고 남긴(보류) 분만 보인다. 이미 정리된 파일은 목록에 나타나지 않는다.
-    임시 폴더: `logs/stage_tmp_report.json`(4-0a 직전 저장분)을 읽어 stages 별 files 와 total 의 files·bytes 를 임시 폴더 행에 적는다. 파일이 없거나 깨졌으면 행을 `임시 폴더 | 보고: 건너뜀(사유)` 로 적는다.
-      장부 보고의 "임시" 수는 장부 기준(`/tmp` 등 시스템 임시 폴더)이고, 세션 임시 폴더(`work/tmp/<단계>`) 파일 수는 임시 폴더 행이 맡는다.
+  데이터_수집 (셸 1회 — 읽기 전용):
+    mcp__oio__bash_exec 1회로 `git rev-parse --short HEAD`, `git diff HEAD~1 --stat | tail -1`, `cat "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/logs/finish_report.json"` 을 함께 읽는다.
+    커밋·변경: 위 git 출력.
+    gc·장부·임시 폴더·work 크기: finish_report.json 의 `banner` 값을 그대로 쓴다(Step 4 가 Step 5 규칙대로 미리 계산해 둠).
+      - gc: banner.gc 의 deleted·quarantined·held 건수와 held 앞 5개 path·reason. gc.blocked 가 비어 있지 않으면 `gc 보류: <blocked 값>`. 원본 부재·파싱 실패(skip_reason)면 행을 `gc | 정리: 건너뜀({사유})` 로 적는다.
+      - 장부: banner.ledger 의 created·modified·deleted·untracked_new·scan_changed·scan_new_dirs. scan.partial 이 true 면 `(일부 스캔: 예산 초과)`, untracked_skipped 가 있으면 `미추적 보완: 건너뜀(사유)`. 실패면 `장부 | 보고: 건너뜀(사유)`.
+      - 임시 폴더: banner.stage_tmp 의 stages 별 files 와 total 의 files·bytes. 실패면 `임시 폴더 | 보고: 건너뜀(사유)`.
+      - work 크기: banner.work 의 total_bytes·level(partial 이면 `(일부 측정)`). 실패면 `work 크기 | 보고: 건너뜀(사유)`.
+    배너 작성 실패가 종료를 막지 않는다. gc 적용 뒤 장부 밖 새 미추적에는 gc 가 지우지 않고 남긴(보류) 분만 보인다.
+  하네스_미배포_차이 (C4-65 — 위 데이터 수집과 같은 bash_exec 1회에 덧붙인다):
+    명령: `timeout 2 python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_deploy_lag.py" 2>/dev/null || true`
+    동작: `~/.harness/active` 판 표식 commit 과 AI 원본 HEAD 가 다를 때만 `📦 [하네스 미배포] active=<sha12> AI=<sha12> 차이 N커밋 — 배포 필요` 1줄을 낸다. 같거나 active·표식이 없으면 무출력이고, 1초 상한·실패는 무출력 rc=0 이다.
+    배너: 출력이 있으면 표 아래에 그 줄을 그대로 1줄 붙인다(없으면 아무것도 붙이지 않는다). settings 드리프트 경고와 다른 '미배포 차이' 이며, 배포 자체는 하지 않는다(배포는 사람·사이클 몫).
 
 ```
 
@@ -590,6 +636,11 @@ step8_pre_cleanup (L-431 — 잔류 team_name 기반 다음 파이프라인 차�
     Phase A 가설 (d) 해결 — ofinish가 명시적으로 session-env 하위 team_name 파일 정리 책임을 가져
     이전 _reset_idle 위임 모델의 /resume 시나리오 빈 team_name 잔존 버그 차단.
     state IDLE 전환 직전 오프닝 정리. teams/{name}/ 디렉토리는 건드리지 않음 (v2.1.178+ 세션 종료 시 자동 정리).
+  묶음_호출 (파일 정리 부분 — 개별 file_delete 대신 1회):
+    - `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py" --scope finish --uuid ${UUID} --project "<프로젝트 루트>" --apply --fail-open --stages preidle` 을 bash_exec 1회로 실행한다(state=FINISH 일 때만 동작, 아니면 skipped).
+    - preidle 은 cleanup_agent_roster 하위 호출 후 team_name·classification·entry_tier·peer_notified.json·peer_check_done·peer_finish_done 을 지운다(아래 1·3·3b·3d 와 같은 결과). 아래 번호 항목 중 1·3·3b·3d 는 이 호출이 대신하므로 개별 호출하지 않는다.
+    - 회수 못 한 팀원이 있으면 stdout 에 `TASKSTOP_PENDING n: 이름…` 줄이 원문 그대로 다시 나오고 finish_report.json 의 preidle 단계에 `taskstop_pending: [이름…]` 이 남는다. 메인은 그 이름마다 TaskStop(task_id=<이름>) 을 **개별 도구 호출**로 실행한다(쓰기 도구 경계 유지). 줄이 없으면 건너뛴다.
+    - 개별 호출로 남는 것은 1b(session_state team_name 빈값 1회)와 3c(goal.json 보관, 있을 때만)뿐이다. 3c·session_state 는 F-GOAL-1·쓰기 경계 때문에 묶지 않는다.
   순서:
     1. team_name 파일 비우기 (재발방지 핵심):
        mcp__oio__file_delete(path="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/team_name")
@@ -662,6 +713,7 @@ step8_pipeline_종료:
       pre_cleanup_3 이 classification 을 먼저 지워도 판정이 살아 있는 이유다. 따라서 docs_gate_tier 는 pre_cleanup 에서 지우지 않는다(IDLE 전이 전 삭제 금지).
     - 코드 변경이 있는데 HISTORY.md 가 미변경이면 IDLE 호출이 block 되고 state 는 FINISH 로 남는다.
       복구: Step 7.5 HISTORY 1줄 기록 → 커밋 후 IDLE 재시도, 또는 docs_update_waiver 에 "HISTORY: 사유(10자+)" 를 쓰고 재시도. 우회 금지(L-597).
+    - 배포 시험 게이트(O1·O2 opt-in 프로젝트)가 IDLE 호출을 막으면 state 는 FINISH 로 남는다. 복구: Step 0.4 대로 배포·QA 시험(evidence/qa_test_done 첫 줄 PASS)을 보완해 IDLE 재시도, 불가하면 사용자 /odtgwaiver <사유> 직접 입력 뒤 재시도. 우회 금지(L-597).
     - docs_gate_tier 정리: IDLE 판정 직후 hook 이 직접 지운다. 순서 4b 는 IDLE 전환 이후의 안전망이다.
       잔존해도 hook 이 state=FINISH 와 마커 mtime ≥ 사이클 시작 시각을 함께 확인하므로 다음 사이클에 영향이 없다.
   순서:
@@ -671,7 +723,8 @@ step8_pipeline_종료:
        # ⚠️ 미래핑 시 rc=127 로 조용히 실패하고 PAUSE/ABORT 가 그대로 잔류한다 (2026-08-26 실측)
     2. state → IDLE: mcp__oio__session_state(uuid="${UUID}", key="state", value="IDLE")  ← bash echo 대신 MCP 도구 단독 호출 (필수)
     3. ok_loaded 저장: mcp__oio__session_state(uuid="${UUID}", key="ok_loaded", value="true")  # ok/SKILL.md 세션당_1회_제한 명세
-    4. 재귀 카운터 정리: mcp__oio__file_delete(path="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/ofinish_recurse_count")
+    4. 재귀 카운터·docs_gate_tier 정리(IDLE 전이 뒤 1회): `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py" --scope finish --uuid ${UUID} --project "<프로젝트 루트>" --apply --fail-open --stages postidle` (state=IDLE 일 때만 동작, ofinish_recurse_count·docs_gate_tier 삭제). 아래 4b 의 개별 삭제는 이 호출이 대신한다.
+    4-개별(postidle 불가 시 폴백): mcp__oio__file_delete(path="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/ofinish_recurse_count")
     4b. 문서 게이트 tier 마커 안전망 정리 (hook 이 IDLE 판정 직후 직접 지우므로 대개 이미 없다. IDLE 전이 전에 지우지 말 것 — 앞에서 지우면 O1/O2 판정이 사문화된다):
        mcp__oio__file_delete(path="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/docs_gate_tier")  # 없으면 건너뜀
   금지:
@@ -749,6 +802,55 @@ step8_pipeline_종료:
 
 ---
 
+## 반영 예고 대기 (ADR-005 10분 대기 — 시작 시점을 앞당겨 odone·ofinish 와 겹친다)
+
+대기 길이(10분)는 그대로 두고 시작 시점만 앞당긴다. 도구는 `.claude/scripts/peer_wait.py` 이다(상주 프로세스 없음, 호출형).
+
+```yaml
+반영_예고_대기:
+  적용: 이번 사이클이 공용 자산을 live 반영·push 하는 경우만. 아니면 생략.
+  예고 (odone spawn 과 같은 턴): 메인은 같은 프로젝트 세션에 반영 예고 SendMessage 만 보낸다(메인은 PLAN~DONE 중 셸 실행이 hook 에 막힘 — 실측: write_guard '파이프라인 활성(DONE) 중 메인 직접 oio 수정 금지'). announce 는 odone 팀원이 첫 행동으로 실행한다(spawn 지시문에 명령을 적는다).
+    python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/peer_wait.py" --session "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}" announce --minutes 10
+    # 출력 `ANNOUNCED until=<ISO> remaining=<초>`. --minutes 가 10 미만이면 `REJECT minutes<10` rc 2 로 거부된다.
+    # `--now` 는 시험 전용 인자다. 운영 절차에서는 쓰지 않는다.
+  대기 (push 직전): 아래를 rc 0 이 될 때까지 반복한다.
+    python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/peer_wait.py" --session "<세션 폴더>" wait --max 80
+    # `READY waited=<초>` rc 0 → 반영 진행 / `WAIT remaining=<초>` rc 10 → 같은 명령 재호출 / `NO_ANNOUNCE` rc 3 → announce 를 다시 실행
+    # 남은 시간 확인만: `... status` → `REMAINING=<초>`
+  clear: 대상 세션 전원이 [작업종료]·진행 동의를 회신해 ADR-005 조건이 먼저 충족됐을 때만 `... clear --reason "<10자 이상 사유>"`.
+  운용_규칙:
+    1. 예고 뒤 역라우팅·추가 수정으로 공용 자산 변경 범위(파일·종류)가 바뀌면 바뀐 내용으로 다시 예고하고 announce 를 다시 실행한다(시계 초기화).
+    2. wait 가 READY 여도 그 사이 대상 세션에서 대기 요청을 받았으면 반영하지 않는다. 요청 세션의 [작업종료]·진행 동의를 받은 뒤 반영한다.
+    3. wt_lib 의 gated 판정(적용 허가가 없으면 live 반영은 deferred)과 게이트 로그 절차는 그대로 지킨다. peer_wait 는 그 앞의 시간 조건만 다룬다.
+```
+
+### 메인 도구 호출 예산
+
+한 사이클 ofinish 에서 메인이 부르는 도구 호출의 목표치다(직전 실측 약 40회). 쓰기·상태 전이는 개별 호출이므로 행마다 센다.
+
+| 단계 | 호출 내용 | 호출 수 |
+|---|---|---|
+| Step 0.5 | session_state state=FINISH | 1 |
+| Step 1 | oinit 위임(Skill 1 + 읽기 전용 점검 셸 1) | 2 |
+| Step 2·3·3.5 | 읽기 전용 셸 묶음 1회 | 1 |
+| Step 3.5-0 | goal_verdict.py run (locked=true 일 때) | 1 |
+| Step 4 | harness_cleanup.py --scope finish 1회 + 재개 1회 | 2 |
+| Step 5 | 해시·diff·finish_report 읽기 셸 1회 | 1 |
+| Step 6 | checkpoint 1 + evidence 마커 1 | 2 |
+| Step 7 | ntfy 페이로드 작성·발송 셸 1회 | 1 |
+| 종료 통지 | 타 세션 [작업종료] SendMessage | 1 |
+| 반영 대기 | peer_wait.py wait 반복(겹치면 1회로 끝남) | 1 |
+| Step 8 gate | oroof gate·gate_skip_audit 셸 1회 | 1 |
+| Step 8 preidle | --stages preidle 1회 | 1 |
+| Step 8 team_name | session_state team_name 빈값 | 1 |
+| Step 8 3c | goal.json 보관(copy·unlock·delete) | 3 |
+| Step 8 종료 | status_clear 1 + state IDLE 1 + ok_loaded 1 | 3 |
+| Step 8 postidle | --stages postidle 1회 | 1 |
+
+메인 도구 호출 예산 합계: 23
+
+참고: `--force` oinit·TASKSTOP_PENDING 의 TaskStop·재예고는 해당할 때만 더해지는 예외이며 표에 포함하지 않는다. 합계는 이 표 행을 직접 더한 값이다.
+
 ## 실행 순서 (v4.5 — 엄수)
 
 ```yaml
@@ -775,7 +877,7 @@ Step 3: 잔여 Phase Batch 안전망 (백업 — 주 루프는 ok_pipeline 4.5�
     → "다음 Phase 없음" → Step 4로 진행 (최종 마무리)
 
 Step 4: 임시 파일 삭제
-  CLEANUP_FILES.md 참조 — 4-0a harness_cleanup.py 승격+자기 세션 정리 → 4-0b 죽은 세션 자동 회수(승인 표식 있을 때만) → 4-0c 저장소 untracked __pycache__ 정리 → 4-0d 이번 사이클 군더더기 gc 적용 → 4-1 기존 삭제 목록 (4-0a 직전에 stage_tmp list 로 임시 폴더 현황 저장)
+  CLEANUP_FILES.md 참조 — 4-0a harness_cleanup.py 승격+자기 세션 정리 → 4-0b 죽은 세션 자동 회수(승인 표식 있을 때만) → 4-0c 저장소 untracked __pycache__ 정리 → 4-0d 이번 사이클 군더더기 gc 적용 → 4-1 기존 삭제 목록 (4-0a 직전에 stage_tmp list 로 임시 폴더 현황 저장, 이어서 budget 으로 work 크기 측정)
 
 Step 5: 종료 배너
   커밋 해시 + 변경 파일 수 + gc 삭제·격리·보류 건수(보류 상위 5개) + 장부 목록 + 임시 폴더 현황 + IDLE

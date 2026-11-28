@@ -1,7 +1,9 @@
 #!/bin/bash
 # full_task_team_guard.sh — Agent 도구 호출 시 팀에이전트 위임 정책 강제
 # 정책:
-#   - 파이프라인 비활성(IDLE/DONE/FINISH): 메인에서 모든 Agent 자유 사용
+#   - 파이프라인 밖(IDLE/EARLY_TERM/ERROR/state 파일 없음): 메인의 Agent 는 기본 차단. 예외는 mcp-*·web-fetch 일반 서브에이전트와,
+#     사용자가 직접 입력한 팀원 위임 슬래시 표식이 있고 name 접두사가 맞는 팀원뿐이다
+#   - DONE/FINISH: 메인의 name 없는 일반 서브에이전트는 차단, name 있는 팀원은 통과
 #   - 파이프라인 활성(OK/PLAN/DEV/TEST): 메인 직접 작업 불가 → 팀에이전트에 위임
 #   - 팀에이전트(PIPELINE_UUID): 항상 허용
 # L-110: 팀에이전트 프롬프트에 금지 명령 직접 명시 차단
@@ -171,7 +173,7 @@ if [[ "$SUBAGENT_TYPE" =~ ^mcp-[A-Za-z0-9._-]+$ ]] && [[ -n "$_K3_NAME" || -n "$
 fi
 
 # --- 메인 에이전트: 활성 파이프라인 시에만 team_name 강제 ---
-# IDLE/DONE/FINISH → 파이프라인 없음 → 서브에이전트 자유 허용
+# IDLE/EARLY_TERM/ERROR/DONE/FINISH → 파이프라인 없음 → 아래 [F-IDLE-SPAWN]·[F-DONE-SUB] 분기가 판정(서브에이전트 자유 허용은 폐지)
 # OK/PLAN/DEV/TEST → 파이프라인 활성 → team_name 필수
 _STATE_FILE="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${SESSION_ID}/state"
 source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/session_id.sh" 2>/dev/null || true
@@ -216,20 +218,75 @@ if [[ -n "$_SELF_HEAL_TEAM" ]] && [[ ! -f "$_SELF_HEAL_TEAM_FILE" ]]; then
   fi
 fi
 
-if [[ -z "$_STATE" || "$_STATE" == "IDLE" || "$_STATE" == "DONE" || "$_STATE" == "FINISH" ]]; then
-  # 파이프라인 비활성(IDLE/DONE/FINISH) → 서브에이전트 자유 허용
-  # --- [v2.1.178+ 마이그레이션] L-342 차단 제거 ---
-  # 과거(v2.1.178 미만): TeamCreate로 팀을 먼저 만든 뒤 Agent(name=, team_name=)로 spawn.
-  #   → IDLE에서 team_name 파일이 없으면 "TeamCreate 미실행"으로 보고 차단했음(구 L-342).
-  # 현재(v2.1.178+, 실측 2026-06-18): TeamCreate/TeamDelete 도구 제거됨.
-  #   Agent(name=...) 호출만으로 tmux pane + teams/<팀>/config.json + inboxes/ 가 자동 생성됨(실측 확인).
-  #   따라서 team_name 파일 선행 요구는 영구 불충족 조건이 되어 모든 팀에이전트 spawn을 봉쇄함.
-  #   → IDLE/DONE/FINISH 에서는 name 파라미터 자유 허용으로 전환.
-  # 안전장치: 팀에이전트 내부의 재spawn 차단은 위쪽 PIPELINE_UUID 블록이 이미 담당.
-  #           활성 파이프라인(OK/PLAN/DEV/TEST)의 team_name 강제는 아래 블록이 그대로 유지.
-  # 출처: code.claude.com/docs/en/agent-teams (TeamCreate/TeamDelete no longer exist, v2.1.178+)
+# --- [F-IDLE-SPAWN] 메인의 Agent 호출 판정 (2026-11-25, conv_179553328059) ---
+# 배경: 종전에는 IDLE/DONE/FINISH 에서 메인의 모든 Agent 가 통과해 추적되지 않는 일반 서브에이전트가 파이프라인 밖에서 돌았다.
+#   v2.1.178+ 는 TeamCreate 가 없고 팀원 spawn 도 Agent(name=...) 한 번이라 IDLE 팀원도 같은 입구에서 막는다.
+# 순서: ① 온디맨드 예외(모든 state) ② 판독 불가는 fail-open ③ idle 계열 기본 차단 + 사용자 슬래시 표식 예외 ④ DONE/FINISH 일반 서브에이전트 차단
+#   ⑤ 그 밖(활성 state)은 아래 기존 흐름 그대로. 팀원 호출은 위 L-299 블록에서 이미 끝났다.
+# 한계: time_budget 2.5초 래퍼가 부하로 판정을 못 끝내면 통과한다. Workflow 도구와 state 파일 직접 기록은 이 가드 밖이다.
+if [[ -n "$SESSION_ID" ]]; then
+  _IDS_SDIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${SESSION_ID}"
+  _IDS_LOGF="${_IDS_SDIR}/logs/idle_spawn_guard.log"
+else
+  _IDS_SDIR=""
+  _IDS_LOGF="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/logs/idle_spawn_guard.log"
+fi
+_ids_log() {  # $1=판정 $2=사유
+  mkdir -p "${_IDS_LOGF%/*}" 2>/dev/null || true
+  echo "$(date -Iseconds)|$1|state=${_STATE:-none}|subagent_type=${SUBAGENT_TYPE}|name=$([[ -n "$_K3_NAME" ]] && echo yes || echo no)|$2" \
+    >> "$_IDS_LOGF" 2>/dev/null || true
+}
+_ids_block() {  # $1=태그 $2=문구 → 차단 JSON 출력 후 exit 2
+  local _j
+  _j=$(jq -cn --arg r "$2" '{decision:"block",reason:$r}' 2>/dev/null) || _j=""
+  [[ -n "$_j" ]] || _j="{\"decision\":\"block\",\"reason\":\"🚫 [$1] 차단\"}"
+  _ids_log "BLOCK" "$1"
+  echo "$_j" | tee /dev/stderr
+  exit 2
+}
+if _mcp_ondemand_shape; then
+  _ids_log "ALLOW" "mcp_ondemand"
+  # 종전 K7 예외와 같은 허용 로그를 남긴다(기존 시험·집계가 이 파일을 본다)
+  mkdir -p "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${SESSION_ID}/logs" 2>/dev/null || true
+  echo "$(date -Iseconds)|ALLOW_MCP_ONDEMAND|state=${_STATE}|subagent_type=${SUBAGENT_TYPE}" \
+    >> "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${SESSION_ID}/logs/mcp_ondemand_allow.log" 2>/dev/null || true
   exit 0
 fi
+if [[ "$SUBAGENT_TYPE" == "web-fetch" && -z "$_MCP_OD_NAME" && -z "$_MCP_OD_TEAM" && "$PROMPT" != *"PIPELINE_UUID="* ]]; then
+  _ids_log "ALLOW" "web_fetch"
+  exit 0
+fi
+if [[ -z "$SESSION_ID" || "$_STATE" == "UNKNOWN" || "$_STATE" == "__LOCK_FAIL__" || ( -z "$_STATE" && -e "$_STATE_FILE" ) ]]; then
+  _ids_log "FAIL_OPEN" "state_unreadable_or_no_session_id"
+  exit 0
+fi
+case "$_STATE" in
+  IDLE|EARLY_TERM|ERROR)
+    _ids_skill=""
+    _ids_lib="${BASH_SOURCE[0]%/*}/lib/idle_spawn_slash.sh"
+    if [[ -f "$_ids_lib" ]] && source "$_ids_lib" 2>/dev/null; then
+      _ids_skill=$(iss_valid "$_IDS_SDIR" 2>/dev/null) || _ids_skill=""
+    fi
+    if [[ -n "$_ids_skill" && -n "$_K3_NAME" ]] && iss_name_ok "$_ids_skill" "$_K3_NAME"; then
+      _ids_log "ALLOW" "slash_marker skill=${_ids_skill}"
+      exit 0
+    fi
+    _ids_msg="🚫 [F-IDLE-SPAWN] 파이프라인 밖(state=${_STATE})에서는 메인이 에이전트를 띄울 수 없습니다. 에이전트가 필요한 일이면 /ok 또는 /o1~/o5 로 파이프라인에 들어가세요(oia 는 이 경우 direct 대신 ok·o1~o5 를 골라야 합니다). 단순 질문은 에이전트 없이 직접 답하세요. 예외: mcp-*·web-fetch 일반 서브에이전트, 사용자가 직접 입력한 팀원 위임 슬래시."
+    if [[ -n "$_ids_skill" ]]; then
+      _ids_msg="${_ids_msg} [표식 스킬 /${_ids_skill} 의 허용 팀원 이름 접두사: $(iss_prefix_hint "$_ids_skill" 2>/dev/null) — name 은 필수이고 이 접두사로 시작해야 합니다]"
+    else
+      _ids_msg="${_ids_msg} [사용자 슬래시 표식 없음 — 반복 작업이면 사용자가 /oroof 를 직접 입력하거나 /ok 로 진입하세요. 허용 슬래시: $(iss_skill_list 2>/dev/null)]"
+    fi
+    _ids_block "F-IDLE-SPAWN" "$_ids_msg"
+    ;;
+  DONE|FINISH)
+    if [[ -z "$_K3_NAME" ]]; then
+      _ids_block "F-DONE-SUB" "🚫 [F-DONE-SUB] state=${_STATE} 에서는 name 없는 일반 서브에이전트를 띄울 수 없습니다. 팀원은 name 을 주고 spawn 하세요(Agent(name=...)). 에이전트 일은 /ok 또는 /o1~/o5 로 파이프라인에서 하세요. 예외: mcp-*·web-fetch 일반 서브에이전트."
+    fi
+    _ids_log "ALLOW" "done_finish_named"
+    exit 0
+    ;;
+esac
 
 # 활성 ok 파이프라인 (OK/PLAN/DEV/TEST) → team_name 필수
 TOOL_TEAM_NAME=$(echo "$INPUT" | jq -r '.tool_input.team_name // ""' 2>/dev/null || echo "")

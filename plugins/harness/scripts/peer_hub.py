@@ -32,6 +32,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 
 try:
     from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -52,6 +53,11 @@ FILE_ALLOW = ("peer_mcp.py", "peer_common.py", "install_harness.sh")
 TAKEOVER_STATES = ("uploading", "stopped", "refused")
 BLOB_KEEP_SEC = 24 * 3600
 PORT_BLOCK_SEC = 300
+# 본문을 읽기 전에 오류로 응답했을 때 남은 본문을 버리며 읽는 상한(바이트·초).
+# 남은 본문을 둔 채 소켓을 닫으면 커널이 RST 를 보내 클라이언트가 413·400 응답을 못 읽는다.
+# 상한을 넘는 본문은 버리지 않고 그대로 닫는다(거부 판정·저장 여부와 무관, 응답 전달만 다룬다).
+DRAIN_MAX = 4 << 20
+DRAIN_SEC = 5.0
 
 def _env_int(name, default):
     try:
@@ -818,6 +824,7 @@ class Handler(BaseHTTPRequestHandler):
         if n > limit:
             raise HubError(413, "BODY_TOO_LARGE")
         raw = self.rfile.read(n) if n > 0 else b""
+        self._unread = 0
         if not raw:
             return {}
         try:
@@ -832,8 +839,29 @@ class Handler(BaseHTTPRequestHandler):
         host = "127.0.0.1" if self.hub.bind in ("0.0.0.0", "::") else self.hub.bind
         return "http://%s:%d" % (host, self.hub.port)
 
+    def _drain_unread(self):
+        """오류 응답 뒤 읽지 않은 본문을 상한 안에서 버린다(응답이 RST 로 사라지지 않게)."""
+        left, self._unread = self._unread, 0
+        if left <= 0 or left > DRAIN_MAX:
+            return
+        deadline = time.monotonic() + DRAIN_SEC
+        try:
+            self.wfile.flush()
+            self.connection.settimeout(1.0)
+            while left > 0 and time.monotonic() < deadline:
+                b = self.rfile.read1(min(1 << 16, left))
+                if not b:
+                    break
+                left -= len(b)
+        except (OSError, ValueError):
+            pass
+
     def _dispatch(self, fn):
         self._status = 0
+        try:
+            self._unread = max(0, int(self.headers.get("Content-Length") or 0))
+        except ValueError:
+            self._unread = 0
         u = urlsplit(self.path)
         try:
             fn(u.path, parse_qs(u.query))
@@ -849,6 +877,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._err(500, "INTERNAL")
             except Exception:
                 pass
+        self._drain_unread()
         self.hub.log("%s %s %s %s" % (self.client_address[0], self.command, u.path, self._status))
 
     def do_GET(self):
@@ -1079,6 +1108,7 @@ class Handler(BaseHTTPRequestHandler):
                     h.update(b)
                     f.write(b)
                     left -= len(b)
+                    self._unread = left
             if left > 0:
                 raise HubError(400, "SHORT_BODY")
             got = h.hexdigest()

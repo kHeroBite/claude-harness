@@ -55,7 +55,9 @@ INPUT=$(timeout 5 cat 2>/dev/null) || INPUT=""
 _HOOK_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 
 # ── 0. 비상 스위치 (최우선 — 어떤 검사보다 먼저) ──────────────────────
-[[ -f "${_HOOK_DIR}/DISABLE_OTO_GUARD" ]] && exit 0
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_OTO_GUARD home 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${_HOOK_DIR}/DISABLE_OTO_GUARD"
+[[ -f "$_HP_SW1" ]] && exit 0
 
 # ── 1. 도구 입력 판별: key=state AND value=IDLE 전이만 대상 ───────────
 # jq 부재/파싱 실패는 fail-open (그 외 예외 = 통과 원칙)
@@ -592,16 +594,69 @@ except Exception as e:
 fi
 
 # ── 9d. F-OTO-10: 잔여 phase batch 가 있으면 IDLE 차단 (사이클 종료 시 잔업 체크) ──
+# [D-42 2026-11-27] current_phase_batch 가 없거나 숫자가 아니면 1 로 보던 판정을 바꿨다(1/5 거짓 차단 실측).
+#   (가) current_phase_batch 가 숫자면 종전 판정 그대로.
+#   (나) 없거나 숫자가 아니면 plans/phase_batches.json 의 .current_phase_batch 로 폴백(Stop R2 와 같은 순서).
+#   (다) 그래도 모르면(total_batches > 1) 아래 증명 하나가 있을 때만 통과한다. goal 전부 PASS 는 근거로 쓰지 않는다.
+#        (a) 완료 증명: plans/phase_batch_done.jsonl 에 현재 conv_id 로 batch 1..total 이 모두 있다.
+#        (b) 지난 사이클 잔재: phase_batches.json conv_id 가 세션 conv_id 와 다르고(둘 다 비어 있지 않음),
+#            그 파일보다 늦은 마감 표식(evidence/ofinish_done·evidence/ofinish_cleanup_done·logs/finish_report.json)이 있다.
+#   (라) 둘 다 아니면 "현재 batch 를 알 수 없음·완료 증명 없음" 으로 차단한다.
 _PB="${SESSION_DIR}/plans/phase_batches.json"
 if [[ -f "$_PB" ]]; then
   _PB_TOTAL=$(jq -r '.total_batches // 0' "$_PB" 2>/dev/null) || _PB_TOTAL=0
   _PB_CUR=$(tr -d '[:space:]' 2>/dev/null < "${SESSION_DIR}/current_phase_batch") || _PB_CUR=""
   [[ "$_PB_TOTAL" =~ ^[0-9]+$ ]] || _PB_TOTAL=0
-  [[ "$_PB_CUR" =~ ^[0-9]+$ ]] || _PB_CUR=1
-  if [[ "$_PB_CUR" -lt "$_PB_TOTAL" ]]; then
-    _block "⛔ [F-OTO-10] 잔여 phase batch 가 있습니다 — 현재 ${_PB_CUR}/${_PB_TOTAL}.
+  if ! [[ "$_PB_CUR" =~ ^[0-9]+$ ]]; then
+    _PB_CUR=$(jq -r '.current_phase_batch // empty' "$_PB" 2>/dev/null | tr -d '[:space:]') || _PB_CUR=""
+  fi
+  if [[ "$_PB_CUR" =~ ^[0-9]+$ ]]; then
+    if [[ "$_PB_CUR" -lt "$_PB_TOTAL" ]]; then
+      _block "⛔ [F-OTO-10] 잔여 phase batch 가 있습니다 — 현재 ${_PB_CUR}/${_PB_TOTAL}.
 oto 는 사이클 종료마다 잔업을 체크하고 있으면 무조건 진행합니다. 다음 batch 를 진행한 뒤 종료하십시오(ok_pipeline 4.5 Phase Batch Auto-Loop).
 → 비상 시: hooks/DISABLE_OTO_GUARD 파일 생성으로 우회 가능." "F-OTO-10 잔여 phase batch ${_PB_CUR}/${_PB_TOTAL}"
+    fi
+  elif [[ "$_PB_TOTAL" -gt 1 ]]; then
+    _PB_PROOF=$(PB="$_PB" SDIR="$SESSION_DIR" TOTAL="$_PB_TOTAL" timeout 5 python3 -c '
+import json,os,sys
+sd=os.environ["SDIR"]; pb=os.environ["PB"]; total=int(os.environ["TOTAL"])
+try: conv=open(os.path.join(sd,"conv_id"),encoding="utf-8").read().strip()
+except Exception: conv=""
+got=set()
+try:
+    for ln in open(os.path.join(sd,"plans","phase_batch_done.jsonl"),encoding="utf-8"):
+        try: d=json.loads(ln)
+        except Exception: continue
+        if isinstance(d,dict) and conv and d.get("conv_id")==conv and isinstance(d.get("batch"),int) and not isinstance(d.get("batch"),bool):
+            got.add(d["batch"])
+except Exception: pass
+if conv and set(range(1,total+1))<=got:
+    print("done_marks"); sys.exit(0)
+try: pconv=json.load(open(pb,encoding="utf-8")).get("conv_id")
+except Exception: pconv=None
+if isinstance(pconv,str) and pconv.strip() and conv and pconv.strip()!=conv:
+    try: pmt=os.path.getmtime(pb)
+    except Exception: pmt=None
+    for m in (("evidence","ofinish_done"),("evidence","ofinish_cleanup_done"),("logs","finish_report.json")):
+        try:
+            if pmt is not None and os.path.getmtime(os.path.join(sd,*m))>pmt:
+                print("stale"); sys.exit(0)
+        except Exception: pass
+    print("none:conv_mismatch_no_later_finish"); sys.exit(0)
+print("none:marks=%d/%d pb_conv=%s" % (len(got & set(range(1,total+1))),total,"absent" if not (isinstance(pconv,str) and pconv.strip()) else "same"))
+' 2>/dev/null) || _PB_PROOF="none:판정 실패"
+    case "$_PB_PROOF" in
+      done_marks|stale)
+        _log "F-OTO-10 PASS cur=unknown proof=${_PB_PROOF} (D-42)"
+        ;;
+      *)
+        _block "⛔ [F-OTO-10] 현재 phase batch 를 알 수 없습니다(current_phase_batch 부재) — 완료 증명 없음, 전체 ${_PB_TOTAL}.
+current_phase_batch 파일도 phase_batches.json 의 current_phase_batch 필드도 숫자가 아닙니다(D-42).
+→ 남은 batch 가 있으면 진행한 뒤 종료하십시오(ok_pipeline 4.5 Phase Batch Auto-Loop).
+→ 모든 batch 를 끝냈다면 batch 마다 plans/phase_batch_done.jsonl 에 {\"conv_id\":<현재 conv_id>,\"batch\":N,\"ts\":…} 1줄을 남기고 current_phase_batch 를 기록하십시오.
+→ 비상 시: hooks/DISABLE_OTO_GUARD 파일 생성으로 우회 가능." "F-OTO-10 cur=unknown total=${_PB_TOTAL} proof=${_PB_PROOF} (D-42)"
+        ;;
+    esac
   fi
 fi
 

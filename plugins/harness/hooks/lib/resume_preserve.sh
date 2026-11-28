@@ -12,6 +12,8 @@
 #   - 쓰기는 $HOME/.claude/session-env/<자기 UUID>/ 하위만 한다(세션 격리 §(a)). 다른 세션은 읽지도 않는다.
 #   - 보존 실패가 호출자의 기존 동작을 바꾸지 않는다 — rp_save 는 언제나 rc=0, 출력 없음.
 #   - 시험 주입: RP_BOOT_ID(boot_id 대체), RP_NOW(현재 epoch 대체).
+#   - meta.json·latest.json 은 같은 폴더 tmp 에 쓴 뒤 mv 로 교체한다(반쯤 쓴 파일을 남기지 않는다).
+#     latest.json 교체 직전에 새 보존 폴더 파일과 latest 임시 파일을 sync 로 디스크에 내린다(전원 차단 대비, 실패 무시).
 
 # 보존 대상 — 다섯 정리 지점이 지우거나 덮어쓰는 메타 파일 전부
 RP_FILES="state classification entry_tier status team_name conv_id goal.json auto oroof_active oroof_active.json route_decision pipeline_uuid rollback_hash"
@@ -126,8 +128,15 @@ _rp_save_impl() {
     "$(_rp_js "$_rs_state_line")" "$(_rp_js "$(_rs_one conv_id)")" "$(_rp_js "$(_rs_one classification)")" \
     "$(_rp_js "$(_rs_one entry_tier)")" "$(_rp_js "$(_rs_one team_name)")" \
     "$(_rp_js "$(_rp_last_event "$_rs_src")")" "$(_rp_js "$_rs_dir")")
-  printf '%s\n' "$_rs_json" > "$_rs_dir/meta.json" 2>/dev/null
+  if printf '%s\n' "$_rs_json" > "$_rs_dir/.meta.json.$$" 2>/dev/null \
+     && mv -f "$_rs_dir/.meta.json.$$" "$_rs_dir/meta.json" 2>/dev/null; then
+    :
+  else
+    rm -f "$_rs_dir/.meta.json.$$" 2>/dev/null
+    _rp_log "$_rs_dst" "rp_save FAIL meta.json reason=$_rs_reason dir=$_rs_dir"
+  fi
   if printf '%s\n' "$_rs_json" > "$_rs_root/.latest.json.$$" 2>/dev/null \
+     && { sync "$_rs_dir"/* "$_rs_root/.latest.json.$$" >/dev/null 2>&1; true; } \
      && mv -f "$_rs_root/.latest.json.$$" "$_rs_root/latest.json" 2>/dev/null; then
     :
   else

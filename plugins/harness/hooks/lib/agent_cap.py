@@ -183,6 +183,289 @@ def _n_live(live):
     return sum(int(ent.get("roots") or 1) for ent in live.values())
 
 
+def _proc_cfg_dir(proc_root, pid):
+    """대상 프로세스 /proc/<pid>/environ 의 CLAUDE_CONFIG_DIR realpath (인계 D·F5). 판독 불가·부재·상대경로는 None."""
+    try:
+        with open(os.path.join(proc_root, str(pid), "environ"), "rb") as f:
+            raw = f.read()
+    except Exception:
+        return None
+    for kv in raw.split(b"\0"):
+        if kv.startswith(b"CLAUDE_CONFIG_DIR="):
+            v = kv[len(b"CLAUDE_CONFIG_DIR="):].decode("utf-8", "replace")
+            return os.path.realpath(v) if v.startswith("/") else None
+    return None
+
+
+def _lead_teams_dir():
+    """리드(호출 세션) teams 위치 realpath. AGENT_CAP_TEAMS_BASE 또는 hook 의 CLAUDE_CONFIG_DIR/teams. 둘 다 없으면 None."""
+    v = os.environ.get("AGENT_CAP_TEAMS_BASE")
+    if not v:
+        c = os.environ.get("CLAUDE_CONFIG_DIR")
+        v = os.path.join(c, "teams") if c else ""
+    return os.path.realpath(v) if v else None
+
+
+_PF_NS_RX = re.compile(r"pid:\[[0-9]+\]")
+_PF_LIVE_HINT = "그 창을 닫거나 그 창에서 정리"   # reaper PF_LIVE_HINT 와 같은 문구
+
+
+def _pf_environ(proc_root, pid):
+    """(environ dict|None, 상태 ok|gone|denied). 사라진 프로세스는 gone, 그 밖의 판독 실패는 denied."""
+    try:
+        with open(os.path.join(proc_root, str(pid), "environ"), "rb") as f:
+            raw = f.read()
+    except (FileNotFoundError, ProcessLookupError):
+        return None, "gone"
+    except Exception:
+        return None, "denied"
+    env = {}
+    for kv in raw.split(b"\0"):
+        if b"=" in kv:
+            k, v = kv.split(b"=", 1)
+            env[k.decode("utf-8", "replace")] = v.decode("utf-8", "replace")
+    return env, "ok"
+
+
+def _pf_cand_profile(env):
+    """리드 후보의 프로필 폴더 realpath. 변수 빈 값·부재는 HOME/.claude. 상대경로·HOME 도 없음은 None(판독 불가)."""
+    v = env.get("CLAUDE_CONFIG_DIR", "")
+    if v:
+        return os.path.realpath(v) if v.startswith("/") else None
+    h = env.get("HOME", "")
+    if h.startswith("/"):
+        return os.path.realpath(os.path.join(h, ".claude"))
+    return None
+
+
+def _pf_lead_scan(proc_root):
+    """리드 후보 [(pid, environ, 상태)] — 자기 uid 의 --agent-id 없는 claude. cas 래퍼는 세지 않는다."""
+    out = []
+    uid = os.getuid()
+    try:
+        entries = sorted((e for e in os.listdir(proc_root) if e.isdigit()), key=int)
+    except Exception:
+        return out
+    for e in entries:
+        try:
+            if os.stat(os.path.join(proc_root, e)).st_uid != uid:
+                continue
+            with open(os.path.join(proc_root, e, "cmdline"), "rb") as f:
+                raw = f.read()
+        except Exception:
+            continue
+        toks = [t.decode("utf-8", "replace") for t in raw.split(b"\0") if t]
+        if not toks or any(t == "--agent-id" or t.startswith("--agent-id=") for t in toks):
+            continue
+        try:
+            exe = os.readlink(os.path.join(proc_root, e, "exe"))
+        except Exception:
+            exe = ""
+        if not (os.path.basename(toks[0]) == "claude" or "/claude/versions/" in exe or "/claude/versions/" in toks[0]):
+            continue
+        env, st = _pf_environ(proc_root, e)
+        if st == "gone":
+            continue
+        out.append((int(e), env, st))
+    return out
+
+
+def _pf_starttime(proc_root, pid):
+    try:
+        with open(os.path.join(proc_root, str(pid), "stat"), "rb") as f:
+            raw = f.read().decode("utf-8", "replace")
+        return raw[raw.rindex(")") + 2:].split()[19]
+    except Exception:
+        return None
+
+
+def _pf_current_team_ok(lead, team, name, my_pane):
+    """P5 — 현재 리드 팀 config 에 같은 이름이 없거나(또는 config 없음) pane 이 둘 다 있고 다르면 True."""
+    cp = os.path.join(lead, team, "config.json")
+    if not os.path.exists(cp):
+        return True
+    data = _load(cp)
+    if not isinstance(data, dict):
+        return False
+    ent = None
+    for mem in data.get("members") or []:
+        if isinstance(mem, dict) and mem.get("name") == name:
+            ent = mem
+            break
+    if ent is None:
+        return True
+    cfg_pane = ent.get("tmuxPaneId")
+    return bool(isinstance(cfg_pane, str) and cfg_pane and my_pane and cfg_pane != my_pane)
+
+
+def _pf_orphan(proc_root, sid, name, env, lead, scan):
+    """대상 teams 가 리드와 다른 위치일 때의 고아 판정(L·F·P1~P5) — reaper _profile_switch_verdict 와 같은 기준."""
+    cfg = env.get("CLAUDE_CONFIG_DIR", "")
+    prof = os.path.realpath(cfg)
+    tdir = os.path.realpath(os.path.join(cfg, "teams"))
+    team = "session-" + sid[:8]
+    matched, unknown = [], False
+    for cpid, cenv, cst in scan():
+        if cst != "ok":
+            unknown = True
+            continue
+        cprof = _pf_cand_profile(cenv)
+        if cprof is None:
+            unknown = True
+        elif cprof == prof:
+            matched.append(cpid)
+    if matched:
+        extra = " 외 %d개" % (len(matched) - 1) if len(matched) > 1 else ""
+        return False, "옛 프로필 리드 pid %d%s 생존 — %s" % (matched[0], extra, _PF_LIVE_HINT)
+    if unknown:
+        return False, ""
+    my_pane = env.get("TMUX_PANE", "")
+    if not (os.path.isdir(prof) and os.path.isdir(tdir)):
+        return _pf_current_team_ok(lead, team, name, my_pane), ""
+    cp = os.path.join(tdir, team, "config.json")
+    data = None
+    if os.path.isfile(cp) and not os.path.islink(cp):
+        try:
+            if os.stat(cp).st_uid == os.getuid():
+                data = _load(cp)
+        except OSError:
+            data = None
+    if not isinstance(data, dict) or data.get("leadSessionId") != sid:
+        return False, ""
+    lp = data.get("leadProcess")
+    lpid = lp.get("pid") if isinstance(lp, dict) else None
+    pstart = lp.get("procStart") if isinstance(lp, dict) else None
+    pspace = lp.get("pidSpace") if isinstance(lp, dict) else None
+    if (not isinstance(lpid, int) or isinstance(lpid, bool) or lpid <= 0
+            or pstart is None or not str(pstart).strip()):
+        return False, ""
+    if pspace not in (None, ""):
+        mm = _PF_NS_RX.search(pspace) if isinstance(pspace, str) else None
+        try:
+            my_ns = os.readlink("/proc/self/ns/pid")
+        except OSError:
+            my_ns = ""
+        if not mm or mm.group(0) != my_ns:
+            return False, ""
+    if os.path.isdir(os.path.join(proc_root, str(lpid))):
+        st = _pf_starttime(proc_root, lpid)
+        if st is None:
+            return False, ""
+        if str(st) == str(pstart).strip():
+            return False, "옛 팀 리드 pid %d 생존(config) — %s" % (lpid, _PF_LIVE_HINT)
+    return _pf_current_team_ok(lead, team, name, my_pane), ""
+
+
+def _mark_teamless(proc_root, sid, live):
+    """live 각 항목에 teamless(bool) 표시 — 팀 config 가 없거나 멤버에 NAME 이 없는 자기 세션 팀원(인계 D).
+    표시만 한다(생존 수는 그대로). 대상 environ 판독 불가·CLAUDE_CONFIG_DIR 부재·teams 폴더 없음·리드와 위치 불일치·
+    config 판독 예외는 모두 False(fail-safe, F5). 접미 조건 @session-<sid 앞 8자> 는 reaper is_self_mate 와 같다(R3)."""
+    lead = _lead_teams_dir()
+    suffix = "@session-" + sid[:8]
+    team = "session-" + sid[:8]
+    for key, ent in live.items():
+        ent["teamless"] = False
+        try:
+            name = key[:-len(suffix)] if key.endswith(suffix) else ""
+            if lead is None or not NAME_RX.fullmatch(name) or name == "team-lead":
+                continue
+            cfg_dir = None
+            for p in sorted(ent["pids"]):
+                cfg_dir = _proc_cfg_dir(proc_root, p)
+                if cfg_dir:
+                    break
+            if not cfg_dir:
+                continue
+            tdir = os.path.realpath(os.path.join(cfg_dir, "teams"))
+            if tdir != lead or not os.path.isdir(tdir):
+                continue
+            cp = os.path.join(tdir, team, "config.json")
+            if not os.path.exists(cp):
+                ent["teamless"] = True
+                continue
+            cfg = _load(cp)
+            if not isinstance(cfg, dict):
+                continue
+            names = set()
+            for m in cfg.get("members") or []:
+                if isinstance(m, dict) and isinstance(m.get("name"), str):
+                    names.add(m["name"])
+            ent["teamless"] = name not in names
+        except Exception:
+            ent["teamless"] = False
+    # 프로필 전환 고아(대상 teams 가 리드와 다른 위치) — 같은 agent-id 의 pid 마다 판정해 하나라도 통과면 표시한다.
+    # 리드 후보 프로세스 목록은 이런 후보가 있을 때만 1회 훑어 재사용한다(평소 비용 0).
+    holder = {}
+
+    def scan():
+        if "v" not in holder:
+            holder["v"] = _pf_lead_scan(proc_root)
+        return holder["v"]
+
+    for key, ent in live.items():
+        if ent.get("teamless") or lead is None:
+            continue
+        try:
+            name = key[:-len(suffix)] if key.endswith(suffix) else ""
+            if not NAME_RX.fullmatch(name) or name == "team-lead":
+                continue
+            hold = ""
+            for p in sorted(ent["pids"]):
+                env, st = _pf_environ(proc_root, p)
+                cfg = (env or {}).get("CLAUDE_CONFIG_DIR", "")
+                if st != "ok" or not cfg.startswith("/"):
+                    continue
+                if os.path.realpath(os.path.join(cfg, "teams")) == lead:
+                    continue
+                orphan, why = _pf_orphan(proc_root, sid, name, env, lead, scan)
+                if orphan:
+                    ent["teamless"] = True
+                    break
+                if why and not hold:
+                    hold = why
+            if hold and not ent.get("teamless"):
+                ent["oldlead"] = hold
+        except Exception:
+            ent["teamless"] = False
+            ent.pop("oldlead", None)
+
+
+def _teamless_names(live):
+    out = []
+    for key, ent in live.items():
+        if ent.get("teamless"):
+            out.append(key.rsplit("@", 1)[0])
+    return sorted(out)
+
+
+def _teamless_text(live, sid):
+    """차단 안내 맨 앞 0순위 문구. 고아가 없으면 빈 문자열. 안내 경로는 $HOME/.claude/scripts 전개값(R3)."""
+    names = _teamless_names(live)
+    if not names:
+        return ""
+    script = os.path.join(os.path.expanduser("~"), ".claude", "scripts", "teammate_reaper.py")
+    return ("0순위(팀 없음·연락 불가 고아): %s — 회수: python3 -B %s --teamless --uuid %s --apply "
+            "(먼저 --apply 없이 대상 확인). " % (", ".join(names), script, sid))
+
+
+def _oldlead_text(live):
+    """차단 안내의 0순위 보류 문구 — 옛 프로필 리드가 살아 있어 회수되지 않는 자기 세션 팀원 수와 할 일. 없으면 빈 문자열.
+    사유는 reaper --teamless dry-run 항목 사유와 같은 문구다(L·P4 판정 결과를 그대로 쓴다. 프로세스를 다시 훑지 않는다)."""
+    groups = {}
+    for key, ent in live.items():
+        why = ent.get("oldlead")
+        if why and not ent.get("teamless"):
+            groups.setdefault(why, set()).add(key.rsplit("@", 1)[0])
+    if not groups:
+        return ""
+    n = len(set().union(*groups.values()))
+    items = sorted((sorted(v), k) for k, v in groups.items())
+    parts = ["%s — %s" % (", ".join(names), why) for names, why in items[:5]]
+    if len(items) > 5:
+        parts.append("외 %d건" % (len(items) - 5))
+    return "0순위 보류(옛 리드 생존으로 회수 안 됨, 자기 세션 팀원 %d명): %s. " % (n, "; ".join(parts))
+
+
 def _team_members(session_dir):
     """자기 세션 팀 config 의 {이름: 멤버 dict}. 판독 실패 None (reclaim_candidates 와 같은 경로)."""
     try:
@@ -411,6 +694,7 @@ def main():
         try:
             now = _now()
             live = scan_live(proc_root, sid)
+            _mark_teamless(proc_root, sid, live)
             slots_path = os.path.join(session_dir, "agent_cap_slots.json")
             kept = []
             members = None   # 팀 config — TTL 경과 예약이 있을 때만 1회 판독
@@ -448,14 +732,15 @@ def main():
                 names = sorted({e["name"] or "?" for e in live.values()})
                 t1, t2 = reclaim_candidates(session_dir, live, now)
                 _log(session_dir, "deny", n_live, n_pend, cap, name,
-                     "reclaim=t1:%s;t2:%s" % (",".join(t1) or "-", ",".join(t2) or "-"))
+                     "reclaim=t1:%s;t2:%s;teamless:%s" % (",".join(t1) or "-", ",".join(t2) or "-",
+                                          ",".join(_teamless_names(live)) or "-"))
                 sys.stderr.write(
                     "🚦 [F-AGENT-CAP] 이 세션의 동시 생존 팀에이전트가 상한 %d개에 도달했습니다"
                     "(생존 %d + 기동 대기 %d). spawn '%s' 을 보류합니다. "
                     "① 보고를 끝낸 팀원에게 shutdown_request 를 보내 종료시킨 뒤 같은 spawn 을 다시 보내십시오. "
                     "② 남은 spawn 은 대기열로 두고 팀원이 끝날 때마다 하나씩 보내십시오. "
                     "생존 팀원: %s\n%s\n" % (cap, n_live, n_pend, name, ", ".join(names) or "-",
-                                            _reclaim_text(t1, t2)))
+                                            _teamless_text(live, sid) + _oldlead_text(live) + _reclaim_text(t1, t2)))
                 return 2
             kept.append({"name": name, "ts": now, "pre_pids": _pids_by_name(live, name)})
             _write_slots(slots_path, kept)

@@ -18,7 +18,21 @@
 # 메인 pane 집계(2026-10-11): 팀원 상태가 실제로 바뀐 직후(경로 A/B)와 리드 프로세스 idle(경로 L) 직후 lib/main_pane_state.sh 로
 #   메인(리드) pane 에 자기 팀원 상태 집계(run>silent>idle>keep, 없음·전원 종료=done)를 표시한다. 기존 메인 표시는 유지하고 상태 점만 끼운다.
 # 디버그: PANE_STATE_DEBUG=1 일 때만 session-env/<UUID>/logs/pane_state_dot.log 에 1줄 기록(기본 무출력).
+# lib 위치(2026-11-25 C2): hook 이 심볼릭 링크로 불려도 실제 파일 옆 lib 를 읽도록 _sd_resolve 가 처음 1회만 실경로로 푼다.
+#   lib 를 쓰는 4곳 직전에만 부른다. 상태가 같고 메모가 맞는 run(PreToolUse 매 호출)은 readlink 0회이고,
+#   상태가 바뀌거나(main_pane_state 로드) idle 판정기를 부르거나 메모가 없거나 만료돼 lib 를 읽는 실행만 readlink 1회가 난다. VER 메모 키는 풀지 않은 _SDK 로 만든다.
 set -u
+
+_SDK="${BASH_SOURCE[0]%/*}"; [ "$_SDK" = "${BASH_SOURCE[0]}" ] && _SDK=.
+_SD=""
+_sd_resolve() {  # 처음 호출 때만 실경로를 구해 _SD 에 폴더를 넣는다(실패 시 풀지 않은 폴더로 폴백), 두 번째부터 즉시 반환
+  [ -n "$_SD" ] && return 0
+  local p
+  p=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null) || p=""
+  if [ -n "$p" ] && [ "$p" != "${p%/*}" ]; then _SD="${p%/*}"; else _SD="$_SDK"; fi
+  [ -n "$_SD" ] || _SD=/
+  return 0
+}
 
 ARG1="${1:-}"
 INPUT=""; _IN_READ=0
@@ -77,8 +91,8 @@ if _chain_agent; then
 else
   # (L) 리드 idle: 메인 pane 팀원 집계 재표시(본문은 lib/main_pane_state.sh main_pane_lead_idle — 팀원 핫패스 파싱 최소화)
   if [ "$ARG1" = idle ] && [ -n "${TMUX_PANE:-}" ]; then
-    _readin; _LSD="${BASH_SOURCE[0]%/*}"; [ "$_LSD" = "${BASH_SOURCE[0]}" ] && _LSD=.
-    . "$_LSD/lib/main_pane_state.sh" 2>/dev/null && main_pane_lead_idle "$INPUT" "$TMUX_PANE"
+    _readin; _sd_resolve
+    . "$_SD/lib/main_pane_state.sh" 2>/dev/null && main_pane_lead_idle "$INPUT" "$TMUX_PANE"
   fi
   # (B) 리드 프로세스: TeammateIdle/Stop 처럼 teammate_name 이 입력에 있을 때만
   [ -n "$ARG1" ] && { _dbg "nonteammate-argv"; exit 0; }
@@ -143,7 +157,6 @@ CACHE="${XDG_RUNTIME_DIR:-/tmp}/pane_state_${CK:-x}_${PANE#%}"
 CUR=""; CVER=""
 [ -r "$CACHE" ] && read -r CUR CVER < "$CACHE"
 
-_SD="${BASH_SOURCE[0]%/*}"; [ "$_SD" = "${BASH_SOURCE[0]}" ] && _SD=.
 NEW=""
 case "$EV" in
   run) NEW=run;;
@@ -154,7 +167,7 @@ case "$EV" in
       _readin
       TP=""
       [[ $INPUT =~ \"transcript_path\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && TP="${BASH_REMATCH[1]}"
-      JUDGE="$_SD/lib/teammate_turn_report.py"
+      _sd_resolve; JUDGE="$_SD/lib/teammate_turn_report.py"
       if [ -n "$TP" ] && [ -f "$TP" ] && [ -f "$JUDGE" ]; then
         set -- --transcript "$TP"
         # agent_keep 파일: 리드 UUID·이름이 안전 문자일 때만(자기 리드 세션 경로만 사용)
@@ -182,14 +195,14 @@ esac
 # 형식 단일 출처 로드(fork 없음). 실패 시 VER 빈 값 → 재적용만 생략하고 상태 갱신은 수행
 # VER 메모(XDG, 60초 유효·lib 경로별): 캐시 히트가 NTFS lib 를 매번 열지 않게 한다(NTFS 접근 1회 3.5~6ms 실측 2026-10-11).
 #   메모 VER == 캐시 VER 이면 lib 미로드(재적용 불필요). 부재·만료·불일치면 lib 를 source 하고 메모 갱신. lib 변경은 최대 60초 뒤 반영.
-PANE_BORDER_VER=""; PANE_BORDER_FMT=""; _VM="${XDG_RUNTIME_DIR:-/tmp}/pane_border_ver_${_SD//[^a-zA-Z0-9]/_}"; _MV=""; _MT=""
+PANE_BORDER_VER=""; PANE_BORDER_FMT=""; _VM="${XDG_RUNTIME_DIR:-/tmp}/pane_border_ver_${_SDK//[^a-zA-Z0-9]/_}"; _MV=""; _MT=""
 printf -v _NOW '%(%s)T' -1
 [ -r "$_VM" ] && read -r _MV _MT < "$_VM"
 case "$_MT" in ""|*[!0-9]*) _MT=0;; esac
 if [ -n "$_MV" ] && [ "$_MV" = "$CVER" ] && [ $((_NOW-_MT)) -ge 0 ] && [ $((_NOW-_MT)) -lt 60 ]; then
   PANE_BORDER_VER="$_MV"
 else
-  . "$_SD/lib/pane_border_fmt.sh" 2>/dev/null || PANE_BORDER_VER=""
+  _sd_resolve; . "$_SD/lib/pane_border_fmt.sh" 2>/dev/null || PANE_BORDER_VER=""
   [ -n "$PANE_BORDER_VER" ] && printf '%s %s\n' "$PANE_BORDER_VER" "$_NOW" > "$_VM" 2>/dev/null
 fi
 if [ -n "$PANE_BORDER_VER" ] && [ "$CVER" != "$PANE_BORDER_VER" ]; then
@@ -206,7 +219,7 @@ elif [ "$NEW" != "$CUR" ]; then
   _CHG=1
 fi
 # 팀원 상태가 실제로 바뀐 때만 메인(리드) pane 의 집계 표시를 다시 계산(lib/main_pane_state.sh, 같은 값이면 tmux 호출 없음)
-if [ "${_CHG:-0}" = 1 ] && . "$_SD/lib/main_pane_state.sh" 2>/dev/null; then
+if [ "${_CHG:-0}" = 1 ] && _sd_resolve && . "$_SD/lib/main_pane_state.sh" 2>/dev/null; then
   if [ "$PATHSEL" = A ]; then
     [ -n "$AGENTID" ] && main_pane_refresh "$PANE" "$LOGUUID" "${AGENTID#*@}" "$AGENTID" ""
   else

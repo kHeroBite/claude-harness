@@ -173,7 +173,32 @@ def _walk(node, out):
             _walk(v, out)
 
 
+def _renderer():
+    """[C4 B5] 매니페스트 토큰(@HARNESS_HOME@/) 렌더 함수 — settings_hooks_sync.render_token 단일 출처. 못 쓰면 None."""
+    try:
+        here = os.path.dirname(os.path.realpath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import settings_hooks_sync
+        return settings_hooks_sync.render_token
+    except Exception:
+        return None
+
+
 def load_commands(paths):
+    raw = _load_raw_commands(paths)
+    if not any("@HARNESS_HOME@/" in c for c in raw):
+        return raw
+    rt = _renderer()
+    if rt is None:
+        # [검토 N-3] 렌더 함수를 못 불러오면 토큰이 남은 명령을 검사하게 된다 — 조용히 넘기지 않고 1줄 경고
+        sys.stderr.write("hook_exec_check: 경고 매니페스트 토큰 렌더 함수(settings_hooks_sync.render_token)를 불러오지 못했다"
+                         " — 토큰이 남은 명령은 '파일 없음'으로 보일 수 있다\n")
+        return raw
+    return [rt(c) for c in raw]
+
+
+def _load_raw_commands(paths):
     cmds = []
     for p in paths:
         try:

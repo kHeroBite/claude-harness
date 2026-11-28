@@ -204,7 +204,8 @@ def git_state(cwd):
     if rc != 0 or out != "true":
         return None
     _, head = git(cwd, "rev-parse", "HEAD")
-    _, st = git(cwd, "status", "--porcelain", "--untracked-files=no")
+    # 읽기 전용 status — 옵션 잠금 해제로 index.lock·색인 재기록을 만들지 않는다(D-24)
+    _, st = git(cwd, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no")
     _, remotes = git(cwd, "remote")
     ahead = 0
     if remotes.strip():

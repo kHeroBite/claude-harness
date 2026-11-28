@@ -14,8 +14,20 @@ import sys
 
 
 def 저장소_루트() -> str:
-    # 이 파일은 <루트>/.claude/scripts/ 에 있다.
-    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    # [C7 BR-fixup3] 자기 위치에서 위로 올라가며 .git 과 .mcp.ondemand.json 또는 .mcp.json 이 있는 첫 폴더.
+    #   고정 깊이(<루트>/.claude/scripts/ 기준 3단계)는 개발 원본 src/plugins/harness/scripts 에서 src/plugins 를 가리켰다.
+    #   판 트리 표식(.harness_root)을 만나거나 못 찾으면 예전 값(판 트리·링크 경로 실행 결과 불변).
+    시작 = os.path.dirname(os.path.abspath(__file__))
+    d = 시작
+    while not os.path.exists(os.path.join(d, ".harness_root")):
+        if os.path.exists(os.path.join(d, ".git")) and any(
+                os.path.isfile(os.path.join(d, n)) for n in (".mcp.ondemand.json", ".mcp.json")):
+            return d
+        p = os.path.dirname(d)
+        if p == d:
+            break
+        d = p
+    return os.path.dirname(os.path.dirname(시작))  # ROOT_DEPTH_OK 예전 값(판 트리 폴백)
 
 
 def main() -> int:

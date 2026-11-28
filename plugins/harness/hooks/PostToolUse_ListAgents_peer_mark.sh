@@ -63,7 +63,7 @@ def norm(name):
     m=re.match(r"^claude-(.+)$",name or "")
     if not m: return None
     p=m.group(1); q=re.sub(r"-\d+$","",p)
-    return (q or p).lower()
+    return (q or p).replace("+",".").lower()
 try: d=json.load(sys.stdin)
 except Exception: sys.exit(0)
 sdir=sys.argv[1]

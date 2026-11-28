@@ -112,7 +112,10 @@ _HOOK_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _HOOK_DIR="${HARNESS_H
 # 사용자는 ${HARNESS_HOME:-$HOME/.harness}/current/hooks/ (symlink 경유 경로)에 touch 하는 것이 자연스럽다.
 # 한쪽만 보면 "스위치를 만들었는데 안 꺼진다" 가 된다 — 비상 스위치가 비상 시에
 # 작동하지 않는 것은 그 자체로 사고다. (2026-08-26 자체 테스트 T9 에서 실제 발생)
-for _sw in "${_HOOK_DIR}/DISABLE_PATH_GUARD" "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_PATH_GUARD"; do
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_PATH_GUARD "self:${_HOOK_DIR}" 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${_HOOK_DIR}/DISABLE_PATH_GUARD"
+_HP_SW2=; hp_switch_file -v _HP_SW2 DISABLE_PATH_GUARD home 2>/dev/null && [ -n "$_HP_SW2" ] || _HP_SW2="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_PATH_GUARD"
+for _sw in "$_HP_SW1" "$_HP_SW2"; do
   [ -f "$_sw" ] && exit 0
 done
 

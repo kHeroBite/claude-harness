@@ -51,7 +51,8 @@ class _Counter:
         self.n = 0
 
     def __call__(self, cmd, *a, **kw):
-        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "git":
+        # [d93 2026-11-28] D-93: _run_git 은 `timeout -k 2 10 git …` 꼴로 부른다 — 앞의 timeout 래퍼도 git 호출로 센다
+        if isinstance(cmd, (list, tuple)) and cmd and (cmd[0] == "git" or (cmd[0] == "timeout" and "git" in cmd)):
             self.n += 1
         return _REAL_RUN(cmd, *a, **kw)
 

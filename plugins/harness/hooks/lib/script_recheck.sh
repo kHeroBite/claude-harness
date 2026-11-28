@@ -60,11 +60,13 @@
 #       ⑤ 파일 도구 쓰기가 write_guard PASS 뒤 다른 hook 에 막혀도 기록은 남는다(그 경우 파일 mtime 이 범위 밖이라 대개 예외가 안 난다).
 
 _SR_MAX=262144
+[ -f "${BASH_SOURCE[0]%/*}/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/harness_paths.sh" 2>/dev/null || :
+_SR_LOGS="${HARNESS_HOME:-$HOME/.harness}/current/hooks/logs"; _SR_HPM=; hp_mode -v _SR_HPM 2>/dev/null && [ "$_SR_HPM" = release ] && hp_logs_dir -v _SR_LOGS 2>/dev/null || _SR_LOGS="${HARNESS_HOME:-$HOME/.harness}/current/hooks/logs"
 
-_sr_dir() { printf '%s' "${SR_MARK_DIR:-${HARNESS_HOME:-$HOME/.harness}/current/hooks/logs/recent_block}"; }
+_sr_dir() { printf '%s' "${SR_MARK_DIR:-$_SR_LOGS/recent_block}"; }
 
 _sr_log() {
-  local f="${SR_LOG:-${HARNESS_HOME:-$HOME/.harness}/current/hooks/logs/script_recheck.log}"
+  local f="${SR_LOG:-$_SR_LOGS/script_recheck.log}"
   { mkdir -p "${f%/*}" && printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >>"$f"; } 2>/dev/null || true
   return 0
 }
@@ -109,7 +111,7 @@ _sr_window_applies() {
 sr_window_applies() { _sr_wrap _sr_window_applies "$@"; }
 
 # ── sr_author_record / _sr_other_author (사이클196 과제1) ──
-_sr_author_dir() { printf '%s' "${SR_AUTHOR_DIR:-${HARNESS_HOME:-$HOME/.harness}/current/hooks/logs/script_author}"; }
+_sr_author_dir() { printf '%s' "${SR_AUTHOR_DIR:-$_SR_LOGS/script_author}"; }
 _sr_author_key() {  # $1=경로 → stdout sha1(정규 경로)
   local c h
   c=$(realpath -m -- "${1:-}" 2>/dev/null) || return 1

@@ -57,6 +57,8 @@ spawn 하지 않고 AskUserQuestion 을 호출한다. 질문은 사용자만 아
 - `취소` 를 고르면 spawn 없이 1줄 보고하고 끝낸다.
 - 내용 없이 `직접 입력(Other 선택)` 만 고르면 1회만 다시 묻고, 그래도 비어 있으면 spawn 없이 끝낸다.
 
+> IDLE 에서는 사용자가 직접 입력한 /oqa 슬래시 턴에만 spawn 가능하다(F-IDLE-SPAWN). 팀원 name 은 `oqa-N` 형식이며 자유 문장 위임은 oia 가 ok 로 바꾼다.
+
 ## Step 3: spawn 값 확인
 
 UUID 는 hook 메시지(system-reminder 의 `🆔 [UUID]`)의 36자 값이다. `$CLAUDE_SESSION_ID` 는 쓰지 않는다. UUID 를 정할 수 없으면 그 사실을 보고하고 멈춘다. 타 세션을 탐색해 찾지 않는다.

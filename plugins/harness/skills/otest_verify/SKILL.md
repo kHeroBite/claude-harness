@@ -179,8 +179,8 @@ design_contract_대조:
     - acceptance[] 중 status가 blocked/blocked_by가 아닌 항목만 대상
       (blocked/blocked_by는 fail로 세지 않는다 — goal/SKILL.md §3.2, oto와 동일 원칙)
     - auto_script 있는 항목: 공용 CLI 로 실행한다 (직접 bash -c/eval 금지 — 세션 경로 재매핑·UNDET 처리 내장):
-        bash "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/goal_autoscript_run.sh" --goal "$GOAL" --before-stage odone; _GRC=$?
-        (실행부가 GOAL_SESSION_DIR·GOAL_UUID 를 넘긴다)
+        python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/goal_verdict.py" record --goal "$GOAL" --repo "<작업 저장소 루트>" --before-stage odone; _GRC=$?
+        (goal_verdict.py 가 내부에서 goal_autoscript_run.sh 를 그대로 실행하므로 출력·rc 는 같고, 실행부가 GOAL_SESSION_DIR·GOAL_UUID 를 넘긴다. 추가로 `logs/goal_verdict.json` 에 판정 기록을 남겨 ofinish Step 3.5-0 의 `goal_verdict.py run` 이 재사용한다.)
         --before-stage odone: DONE 이전 판정이므로 valid_after:"odone" 항목(커밋·릴리스 등 odone 이후에야 생기는 산출물)은 판정 대상에서 뺀다. ofinish 는 odone 이후라 이 옵션 없이 전부 판정한다.
         --before-stage 로 1건 이상 제외한 뒤 남은 판정 대상과 blocked 가 모두 0건이면 `DEFERRED N건` 1행을 출력하고 rc=0 이다 (미룬 항목은 ofinish 가 다시 전수 판정한다 — PASS 가 아니라 판정 유예다).
         rc 가 0 이 아니면 전부 미통과 (1=FAIL, 3=UNDET, 127=lib 부재 포함). 전 항목 blocked 로 open 0건이면 rc=0.

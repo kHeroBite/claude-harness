@@ -1,4 +1,4 @@
-# oia_slash_lanes v1 routes_sha=a804dba69b39c84a80a13fa7fef5e9bb8603707c5a8b194014b478a53ac0fbf7 — oia_routes.json 파생본(직접 편집 금지, oia_route.py lanes 로 생성)
+# oia_slash_lanes v1 routes_sha=839c043f053ca07133ef44e4305f63f834b907db3942a9b420aa87e2c27bc3ab — oia_routes.json 파생본(직접 편집 금지, oia_route.py lanes 로 생성)
 add-dir	exempt	exempt	-
 advisor	exempt	exempt	-
 agent_profiles	exempt	expand	-
@@ -52,10 +52,12 @@ ocanon	exempt	expand	-
 oconsult	exempt	expand	-
 ocontext	exempt	full	-
 ocopy	exempt	full	-
+ocrudwaiver	exempt	expand	-
 ocso	exempt	expand	-
 odebate	exempt	expand	-
 odebug	exempt	expand	-
 odeep	exempt	expand	-
+odeploywaiver	exempt	expand	-
 odev	exempt	expand	-
 odev_impact	exempt	expand	-
 odev_lock	exempt	expand	-
@@ -140,6 +142,7 @@ otest_verify	exempt	expand	-
 otest_winforms	exempt	expand	-
 otest_winforms_bg	exempt	expand	-
 oto	exempt	expand	-
+otodo	exempt	full	-
 oupgrade	exempt	expand	-
 output-style	exempt	exempt	-
 oweeksession	exempt	param	^(on|off|default|[1-9][0-9]?( [1-9][0-9]?){0,4})$

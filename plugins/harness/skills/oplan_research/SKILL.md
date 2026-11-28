@@ -78,6 +78,7 @@ Phase_R1.5_외부_검색 (WebSearch + WebFetch):
   우선순위: context7 먼저 → 부족하면 WebSearch 보완
   제한: 검색 5회 이내, 페이지 열람 3회 이내 (비용 절제)
   팀원_열람: WebFetch 도구가 없으면 web-fetch 에이전트를 name·team_name 없이, prompt 에 PIPELINE_UUID= 줄 없이 일반 서브에이전트로 직접 띄운다 (L-299 예외)
+  웹_읽기_대체: web-fetch 실패 또는 본문 200자 미만이면 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/web_read_fallback.py" <URL>` 로 헤드리스 브라우저 렌더 본문을 읽는다 (로그인·입력 금지, 브라우저 부재 시 rc≠0 + 설치 안내, rc=4 로그인·개인정보 폼 감지면 재시도·우회 말고 사용자 확인 사항으로 남김)
 
 Phase_R2_아키텍처_조사:
   1. 유사 구현 패턴 검색 (프로젝트 내 + 공개 레퍼런스 + WebSearch)

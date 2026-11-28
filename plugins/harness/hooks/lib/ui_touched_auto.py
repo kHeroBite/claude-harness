@@ -78,9 +78,11 @@ def _read_first(sd, rel):
 
 def _git(repo, *args):
     try:
-        r = subprocess.run(["git", "-c", "core.quotepath=off", "-C", repo] + list(args),
+        # [D-93] git diff 는 선택 잠금 끔과 무관하게 index.lock 을 잡는다(git 2.43 실측) — 시간 초과는 SIGTERM 먼저, 2초 뒤 SIGKILL
+        r = subprocess.run(["timeout", "-k", "2", str(GIT_TIMEOUT), "git", "--no-optional-locks",
+                            "-c", "core.quotepath=off", "-C", repo] + list(args),
                            stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           timeout=GIT_TIMEOUT)
+                           timeout=GIT_TIMEOUT + 5, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
     except (subprocess.TimeoutExpired, OSError) as e:
         raise GitFail("%s: %s" % (" ".join(args[:2]), e.__class__.__name__))
     if r.returncode != 0:

@@ -90,6 +90,31 @@ for _a in "$@"; do [ "$_a" = "--mode=block" ] && _DU_MODE=block; done
 _DU_M=$(head -n1 "${_SD}/design_gate_mode" 2>/dev/null | awk '{print $1}')
 [ "$_DU_M" = "block" ] && _DU_MODE=block
 _DU_CONV=$(head -n1 "${_SD}/conv_id" 2>/dev/null | tr -d '[:space:]')
+# [D13-CURCONV 2026-11-26] conv_id 파일은 사용자 입력에서만 새로 발급돼 autoloop·carryover 사이클에서는 옛 값이다.
+#   conv_id 파일 값과 plans/oplan_conv_<숫자>.md(정확 일치) 이름 중 가장 큰 conv 를 이번 사이클 conv 로 쓴다.
+#   conv_id 파일이 conv_<숫자> 꼴이 아니거나 없으면 종전과 같다(plan_ref_gate.현재_conv 와 같은 규칙).
+_du_cn() {
+  local _d
+  case "$1" in conv_*) _d="${1#conv_}" ;; *) return 1 ;; esac
+  case "$_d" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#_d}" -ge 8 ] && [ "${#_d}" -le 16 ] || return 1
+  _d="${_d:0:12}"
+  while [ "${#_d}" -lt 12 ]; do _d="${_d}0"; done
+  printf '%s' "$_d"
+}
+if _du_bn=$(_du_cn "$_DU_CONV"); then
+  _du_rs=$(realpath -e -- "$_SD" 2>/dev/null) || _du_rs=""
+  for _du_f in "${_SD}"/plans/oplan_conv_*.md; do
+    [ -f "$_du_f" ] || continue
+    # [D13-NOLINK] 심볼릭 링크와 실제 위치가 세션 폴더 밖인 파일은 후보가 아니다
+    [ -L "$_du_f" ] && continue
+    [ -n "$_du_rs" ] || continue
+    case "$(realpath -e -- "$_du_f" 2>/dev/null)" in "$_du_rs"/*) ;; *) continue ;; esac
+    _du_b="${_du_f##*/}"; _du_b="${_du_b#oplan_}"; _du_b="${_du_b%.md}"
+    _du_n=$(_du_cn "$_du_b") || continue
+    if [[ "$_du_n" > "$_du_bn" ]]; then _du_bn="$_du_n"; _DU_CONV="$_du_b"; fi
+  done
+fi
 _DU_DC=""
 _DU_ROOT=""
 

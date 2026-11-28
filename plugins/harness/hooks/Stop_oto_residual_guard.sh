@@ -24,7 +24,9 @@ set -u
 HOOKS_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 
 # E0 — 비상 스위치
-[[ -f "${HOOKS_DIR}/DISABLE_OTO_GUARD" ]] && exit 0
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_OTO_GUARD home 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${HOOKS_DIR}/DISABLE_OTO_GUARD"
+[[ -f "$_HP_SW1" ]] && exit 0
 
 # E1 — 의존 도구 부재 시 통과
 command -v jq >/dev/null 2>&1 || exit 0

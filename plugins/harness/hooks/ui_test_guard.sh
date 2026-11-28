@@ -102,7 +102,14 @@ UI_TEST=$(infra_field "$INFRA" ui_test) || UI_TEST=""
 [ "$UI_TEST" = true ] || exit 0
 
 # XAML/Designer.cs 수정 여부 확인
-XAML_CHANGED=$(git -C "$PROJECT_ROOT" diff HEAD --name-only 2>/dev/null | grep -E "\.(xaml|axaml|Designer\.cs)$" | head -1)
+# [d93 2026-11-28] D-93: 선택 잠금 끔 + SIGTERM 먼저(10초), 2초 뒤에만 SIGKILL. 시간 초과는 변경 있음으로 보고 증거 검사를 계속한다(fail-closed)
+_UITG_GRC=0
+_UITG_DIFF=$(GIT_OPTIONAL_LOCKS=0 timeout -k 2 10 git -C "$PROJECT_ROOT" --no-optional-locks diff HEAD --name-only 2>/dev/null) || _UITG_GRC=$?
+if [ "$_UITG_GRC" -eq 124 ] || [ "$_UITG_GRC" -eq 137 ]; then
+  XAML_CHANGED="(git diff 시간 초과 — 변경 여부 판정 불가)"
+else
+  XAML_CHANGED=$(printf '%s\n' "$_UITG_DIFF" | grep -E "\.(xaml|axaml|Designer\.cs)$" | head -1) || XAML_CHANGED=""
+fi
 [ -z "$XAML_CHANGED" ] && exit 0
 
 # 앱 재시작 증거 확인 — 모든 SESSION_DIR 후보 탐색 (L-039)

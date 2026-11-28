@@ -401,6 +401,11 @@ Phase_D_저장:
   이유: 파일이 어디 있고 누가 지우는지 몰라 잔존·중복 삭제·유실이 생긴다.
   근거: ${HARNESS_HOME:-$HOME/.harness}/current/skills/ofinish/SKILL.md·${HARNESS_HOME:-$HOME/.harness}/current/skills/oto/SKILL.md 와 ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/goal_autoscript_run.sh Grep.
 
+10_비ASCII_문자_범위_금지:
+  규칙: auto_script·판정 스크립트에서 grep/sed/awk/tr 의 `[가-힣]` 같은 비ASCII 문자 범위를 쓰지 않는다. 한국어 첫 줄 주석 검사는 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/ko_text_check.py" header <파일…>`, 콜론 종결 검사는 같은 도구의 `colon-end <파일…>` 을 쓰고, 그 밖의 한글 판정은 python 정규식으로 쓴다.
+  이유: 이 머신 로케일(C·C.utf8)에서 `grep '[가-힣]'` 는 `Invalid collation character` 로 rc=2 가 되고, `!` 와 결합하면 거짓 PASS 가 된다(tr 은 바이트 단위라 범위가 어긋난다).
+  근거: L-1684, conv_179558360264 실측(LANG=C.UTF-8 에서도 rc=2). 물리 강제(hook)는 없고 스킬 규칙과 공용 도구 제공만 한다.
+
 권장_구현_형태:
   판정 로직은 별도 스크립트 파일로 분리하고 auto_script 는
   `python3 "$GOAL_SESSION_DIR/cNNN_gate.py" item <ID>` 한 줄로 둔다

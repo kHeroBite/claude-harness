@@ -77,7 +77,8 @@ if [ "$_FORCE" = 1 ]; then
 fi
 
 # 비상 스위치 (mtime TTL 이내만 인정 — docs_gate 와 같은 방식)
-_SW="${PLAN_REF_GATE_SWITCH:-${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_PLAN_REF_GATE}"
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_SW=; hp_switch_file -v _SW DISABLE_PLAN_REF_GATE env:PLAN_REF_GATE_SWITCH:home 2>/dev/null && [ -n "$_SW" ] || _SW="${PLAN_REF_GATE_SWITCH:-${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_PLAN_REF_GATE}"
 if [ -f "$_SW" ]; then
   _TTL="${PLAN_REF_GATE_SWITCH_TTL_MIN:-120}"
   case "$_TTL" in ''|*[!0-9]*) _TTL=120 ;; esac

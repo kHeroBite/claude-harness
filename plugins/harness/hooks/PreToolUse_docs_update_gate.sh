@@ -63,7 +63,8 @@ _LOG="${_SD}/logs/docs_gate.log"
 mkdir -p "${_SD}/logs" 2>/dev/null
 _log() { echo "$(date '+%Y-%m-%dT%H:%M:%S%z') $*" >> "$_LOG" 2>/dev/null || true; }
 # 비상 스위치 (mtime TTL 이내만 인정 — done_gate c174 방식)
-_SW="${DOCS_GATE_SWITCH:-${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_DOCS_GATE}"
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_SW=; hp_switch_file -v _SW DISABLE_DOCS_GATE env:DOCS_GATE_SWITCH:home 2>/dev/null && [ -n "$_SW" ] || _SW="${DOCS_GATE_SWITCH:-${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_DOCS_GATE}"
 if [ -f "$_SW" ]; then
   _TTL="${DOCS_GATE_SWITCH_TTL_MIN:-120}"
   case "$_TTL" in ''|*[!0-9]*) _TTL=120 ;; esac

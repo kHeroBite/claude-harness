@@ -102,18 +102,34 @@ fi
 STATUS_FILE="${SESSION_DIR}/status"
 if [[ -f "$STATUS_FILE" ]]; then
   STATUS_VALUE=$(cat "$STATUS_FILE" 2>/dev/null | tr -d '[:space:]' || echo "")
-  if [[ -n "$STATUS_VALUE" && "$STATUS_VALUE" != "NONE" ]]; then
-    STALE_FILES+=("status=${STATUS_VALUE}")
-  fi
+fi
+
+# D-22(C5): oroof·oto 이월은 IDLE 을 거치면서도 ROOF·entry_tier 를 유지해야 한다.
+#   status 에 ROOF 토큰이 있거나 이 세션에 미소비 next_action.json(handoff_kind=carryover)이 있으면
+#   status·entry_tier 는 잔존으로 세지 않고 지우지 않는다. team_name·classification 정리와 ROOF 없는 경우 정리는 그대로다.
+KEEP_ROOF_REASON=""
+if [[ "|${STATUS_VALUE:-}|" == *"|ROOF|"* ]]; then
+  KEEP_ROOF_REASON="roof"
+elif [[ -f "${SESSION_DIR}/next_action.json" ]]; then
+  _CV_HK=$(jq -r '.handoff_kind // empty' "${SESSION_DIR}/next_action.json" 2>/dev/null || echo "")
+  [[ "$_CV_HK" == "carryover" ]] && KEEP_ROOF_REASON="carryover"
+fi
+
+if [[ -n "${STATUS_VALUE:-}" && "${STATUS_VALUE:-}" != "NONE" && -z "$KEEP_ROOF_REASON" ]]; then
+  STALE_FILES+=("status=${STATUS_VALUE}")
 fi
 
 # 4) entry_tier 파일 검증
 ENTRY_TIER_FILE="${SESSION_DIR}/entry_tier"
 if [[ -f "$ENTRY_TIER_FILE" ]]; then
   ENTRY_TIER_VALUE=$(cat "$ENTRY_TIER_FILE" 2>/dev/null | tr -d '[:space:]' || echo "")
-  if [[ -n "$ENTRY_TIER_VALUE" ]]; then
+  if [[ -n "$ENTRY_TIER_VALUE" && -z "$KEEP_ROOF_REASON" ]]; then
     STALE_FILES+=("entry_tier=${ENTRY_TIER_VALUE}")
   fi
+fi
+
+if [[ -n "$KEEP_ROOF_REASON" ]]; then
+  echo "${TIMESTAMP} INFO kept status=${STATUS_VALUE:-} entry_tier=${ENTRY_TIER_VALUE:-} reason=${KEEP_ROOF_REASON}" >> "$LOG_FILE" 2>/dev/null || true
 fi
 
 # 5) teams/<team_name>/ 디렉토리 잔존 검증
@@ -148,14 +164,14 @@ if [[ ${#STALE_FILES[@]} -gt 0 ]]; then
   fi
 
   # status 파일 비우기
-  if [[ -f "$STATUS_FILE" ]] && [[ -n "${STATUS_VALUE:-}" ]] && [[ "${STATUS_VALUE:-}" != "NONE" ]]; then
+  if [[ -z "$KEEP_ROOF_REASON" ]] && [[ -f "$STATUS_FILE" ]] && [[ -n "${STATUS_VALUE:-}" ]] && [[ "${STATUS_VALUE:-}" != "NONE" ]]; then
     truncate -s 0 "$STATUS_FILE" 2>/dev/null || rm -f "$STATUS_FILE" 2>/dev/null || true
     if [[ -f "$STATUS_FILE" ]]; then _mirror_file "$STATUS_FILE" || true; else _mirror_delete "$STATUS_FILE" || true; fi
     echo "${TIMESTAMP} INFO cleaned status" >> "$LOG_FILE" 2>/dev/null || true
   fi
 
   # entry_tier 파일 비우기
-  if [[ -f "$ENTRY_TIER_FILE" ]] && [[ -n "${ENTRY_TIER_VALUE:-}" ]]; then
+  if [[ -z "$KEEP_ROOF_REASON" ]] && [[ -f "$ENTRY_TIER_FILE" ]] && [[ -n "${ENTRY_TIER_VALUE:-}" ]]; then
     truncate -s 0 "$ENTRY_TIER_FILE" 2>/dev/null || rm -f "$ENTRY_TIER_FILE" 2>/dev/null || true
     if [[ -f "$ENTRY_TIER_FILE" ]]; then _mirror_file "$ENTRY_TIER_FILE" || true; else _mirror_delete "$ENTRY_TIER_FILE" || true; fi
     echo "${TIMESTAMP} INFO cleaned entry_tier" >> "$LOG_FILE" 2>/dev/null || true

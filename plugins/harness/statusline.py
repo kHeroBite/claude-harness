@@ -254,9 +254,10 @@ def get_git_info(project_dir):
             cwd=project_dir, stdin=subprocess.DEVNULL
         )
         branch = result.stdout.strip() or 'detached'
+        # [D-93] 선택 잠금 끔(index.lock 미생성) + 시간 초과는 SIGTERM 먼저(git 이 lock 을 지울 기회), 1초 뒤 SIGKILL
         result2 = subprocess.run(
-            ['git', 'status', '--porcelain', '-uno'],
-            capture_output=True, text=True, timeout=2,
+            ['timeout', '-k', '1', '2', 'git', '--no-optional-locks', 'status', '--porcelain', '-uno'],
+            capture_output=True, text=True, timeout=5,
             cwd=project_dir, stdin=subprocess.DEVNULL
         )
         dirty = bool(result2.stdout.strip())
@@ -264,11 +265,37 @@ def get_git_info(project_dir):
     except:
         return None, False
 
+def _sub_project_suffix(project_dir):
+    """하위 프로젝트 접미 `.하위폴더` — 저장소 루트(.git) 아래에서 자체 .claude/ 디렉터리를 가진 가장 가까운 폴더.
+    루트 자신·표식 없음·이름 규칙([A-Za-z0-9][A-Za-z0-9_-]*) 위반·자체 .git 하위(독립 저장소)는 '' (기존 동작 그대로).
+    role_lib.sub_project_of·set_terminal_title.sh 와 같은 규칙."""
+    try:
+        d = os.path.normpath(project_dir)
+        r = d
+        while not os.path.exists(os.path.join(r, '.git')):
+            up = os.path.dirname(r)
+            if up == r:
+                return ''
+            r = up
+        if r == d:
+            return ''
+        s = d
+        while s != r:
+            if os.path.isdir(os.path.join(s, '.claude')):
+                nm = os.path.basename(s)
+                return '.' + nm if re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', nm) else ''
+            s = os.path.dirname(s)
+        return ''
+    except Exception:
+        return ''
+
+
 def get_origin_project_name(project_dir):
-    """원본 checkout 기준 프로젝트명 (worktree 안에서도 같은 이름). 실패 시 경로 폴백(_project_path_fallback)."""
+    """원본 checkout 기준 프로젝트명 (worktree 안에서도 같은 이름). 실패 시 경로 폴백(_project_path_fallback).
+    하위 프로젝트 폴더면 `저장소.하위폴더`."""
     if not project_dir:
         return 'Unknown'
-    return _origin_project_git(project_dir)[0] or _project_path_fallback(project_dir)
+    return (_origin_project_git(project_dir)[0] or _project_path_fallback(project_dir)) + _sub_project_suffix(project_dir)
 
 
 def _project_path_fallback(project_dir):
@@ -1270,10 +1297,10 @@ project_dir = workspace.get('project_dir') or workspace.get('current_dir') or da
 # 프로젝트명 — git 판정이 확정(성공 또는 '저장소 아님')일 때만 display_project 에 저장한다.
 # 일시 실패·timeout(NTFS worktree 에서 실측)이면 직전 저장값을 유지해 제목이 `pd-18` ↔ `Pd` 로 번갈지 않게 한다(2026-11-06).
 _project_git, _project_name_ok = _origin_project_git(project_dir) if project_dir else ('', False)
-project_name = _project_git
+project_name = _project_git + _sub_project_suffix(project_dir) if _project_git else ''
 if not project_name and project_dir and _project_name_ok:
     # git 저장소가 아님(확정) — 경로 폴백이 안정적인 정답이므로 표시·저장한다
-    project_name = _project_path_fallback(project_dir)
+    project_name = _project_path_fallback(project_dir) + _sub_project_suffix(project_dir)
 if not project_name and project_dir:
     try:
         _sid0 = data.get('session_id', '')
@@ -1283,7 +1310,7 @@ if not project_name and project_dir:
     except Exception:
         project_name = ''
 if not project_name:
-    project_name = _project_path_fallback(project_dir) if project_dir else 'Unknown'
+    project_name = (_project_path_fallback(project_dir) + _sub_project_suffix(project_dir)) if project_dir else 'Unknown'
 
 
 
@@ -1808,6 +1835,9 @@ _wt_warn_line = ''
 if not is_team_agent:
     try:
         sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        # [C7 BR-fixup4, D-72] 감시기는 같은 폴더가 아니라 script/ 아래에 있다(개발 원본 src/plugins/harness/script·판 트리
+        #   plugins/harness/script). 옛 배치(<AI>/script 에 둘 다)에서만 같은 폴더였다
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), 'script'))
         import wt_title_watch as _wtw
         _wtw.trigger()
         _wt_warn = _wtw.format_warning()

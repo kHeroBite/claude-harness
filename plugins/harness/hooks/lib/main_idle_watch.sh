@@ -84,7 +84,7 @@ if [ -r "$PIDF" ]; then
   if [ -n "$OLD" ] && [ "$OLD" != "$$" ] && [ -r "/proc/$OLD/cmdline" ]; then
     CL=$(tr '\0' ' ' < "/proc/$OLD/cmdline" 2>/dev/null)
     case "$CL" in
-      *main_idle_watch.sh*" $SD "*) kill -TERM -- "-$OLD" 2>/dev/null || kill -TERM "$OLD" 2>/dev/null; _log "replaced old=$OLD" ;;
+      *main_idle_watch.sh*" $SD "*) kill -TERM -- "-$OLD" 2>/dev/null || kill -TERM "$OLD" 2>/dev/null; _log "replaced old=$OLD"; for _w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -d "/proc/$OLD" ] || break; sleep 0.2; done ;;
       *) _log "keep_foreign old=$OLD" ;;
     esac
   fi

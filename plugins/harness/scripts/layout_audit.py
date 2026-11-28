@@ -5,7 +5,7 @@
         [--default-only] [--strict] [--home-settings 파일] [--session-settings 파일]
   절을 하나도 고르지 않으면 4절 전부 감사한다.
   rc: 0 정상(새 위반 없음) / 1 위반 있음(--strict 면 경고·grandfathered 도 위반) / 2 실행 실패.
-  --baseline [파일]  현재 위반 전부를 동결해 파일에 쓴다(기본 <프로젝트>/.claude/layout_baseline.json).
+  --baseline [파일]  현재 위반 전부를 동결해 파일에 쓴다(기본 <프로젝트>/.harness/layout_baseline.json 이 있으면 그것, 없으면 .claude/layout_baseline.json).
                      이후 실행은 그 파일에 있는 키(범주|규칙|경로)를 '동결'로 보고 새 위반만 rc=1 로 센다.
   --plan-migration   실이행 없이 이동·삭제·순환·선언 후보 목록(탭 구분)만 출력한다. 파일·git 을 바꾸지 않는다.
   --scan-secrets     로그 폴더의 비밀 후보를 읽기 전용으로 점검한다(값은 출력하지 않고 위치만 보고한다).
@@ -30,6 +30,12 @@ class AuditError(Exception):
     pass
 
 
+def _bp(project, name):
+    """[BP 2026-11-26] 프로젝트 하네스 파일 이중 읽기 — <프로젝트>/.harness/<이름> 이 있으면 그것, 없으면 .claude/<이름>(canon_root.bp_path 와 같은 규칙)."""
+    new = os.path.join(project, ".harness", name)
+    return new if os.path.isfile(new) else os.path.join(project, ".claude", name)
+
+
 # ---------------------------------------------------------------- 정책 적재
 def _merge(a, b):
     if isinstance(a, dict) and isinstance(b, dict):
@@ -52,7 +58,7 @@ def _load_json(path):
 
 def load_policy(project, default_only):
     pol = _load_json(DEFAULT_POLICY)
-    decl_path = os.path.join(project, ".claude", "layout_policy.json")
+    decl_path = _bp(project, "layout_policy.json")  # [BP] .harness 우선·.claude 폴백
     if not default_only and os.path.isfile(decl_path):
         decl = _load_json(decl_path)
         # 초안 스키마의 최상위 키를 절 안으로 옮겨 두 형태를 모두 받는다
@@ -159,10 +165,26 @@ def check_dirs(project, files, pol, rep):
 
 
 # ---------------------------------------------------------------- files
+def _repo_root_from_here():
+    """[C7 BR-fixup3] 하네스 정본 저장소 루트 — 자기 실경로에서 위로 올라가며 .git 과 하네스 개발 원본(src/plugins/harness 또는 옛 .claude/hooks)이
+    있는 첫 폴더. 고정 깊이(HERE/../..)는 BR 뒤 개발 원본에서 src/plugins 를 가리켰다. 판 트리 표식(.harness_root)을 만나거나 못 찾으면
+    예전 값(판 트리 실행 결과 불변)."""
+    d = os.path.realpath(HERE)
+    while not os.path.exists(os.path.join(d, ".harness_root")):
+        if os.path.exists(os.path.join(d, ".git")) and (os.path.isdir(os.path.join(d, "src", "plugins", "harness"))
+                                                         or os.path.isdir(os.path.join(d, ".claude", "hooks"))):
+            return d
+        p = os.path.dirname(d)
+        if p == d:
+            break
+        d = p
+    return os.path.realpath(os.path.join(HERE, "..", ".."))  # ROOT_DEPTH_OK 예전 값(판 트리 폴백)
+
+
 def _harness_roots(pol):
     roots = []
     hr = pol["files"].get("harness_root") or os.environ.get("AI_HARNESS_ROOT")
-    base = os.path.realpath(os.path.join(HERE, "..", ".."))
+    base = _repo_root_from_here()
     for r in (hr, base):
         if r:
             roots.append(os.path.realpath(r))
@@ -450,7 +472,7 @@ def run(args):
     items = rep.items
     apply_grandfather(items, pol)
 
-    bl_path = args.baseline if args.baseline else os.path.join(project, ".claude", "layout_baseline.json")
+    bl_path = args.baseline if args.baseline else _bp(project, "layout_baseline.json")  # [BP] .harness 우선·.claude 폴백
     if args.baseline is not None:
         keys = sorted(set(key_of(v) for v in items))
         os.makedirs(os.path.dirname(bl_path), exist_ok=True)

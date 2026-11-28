@@ -160,6 +160,12 @@ def session_state(uuid: str, key: str, value: str, append: bool = False, force: 
     """
     if not uuid or not key:
         return {"success": False, "error": "MISSING_PARAM", "message": "uuid와 key는 필수입니다"}
+    # D-25(C5-16): uuid 는 세션 폴더 이름 한 칸이다 — Rust 판 W2-9 와 같은 허용 목록으로 경로 주입을 막는다.
+    # key·value 동작은 바꾸지 않는다. 지연 import 는 session_manager 의 적재 부작용을 이 모듈 단독 사용에 퍼뜨리지 않기 위함이다.
+    from session_manager import validate_session_name
+    _bad = validate_session_name("uuid", uuid)
+    if _bad:
+        return _bad
 
     session_dir = os.path.join(SESSION_ENV_BASE, uuid)
     os.makedirs(session_dir, exist_ok=True)

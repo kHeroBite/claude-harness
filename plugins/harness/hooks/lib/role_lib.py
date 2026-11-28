@@ -73,9 +73,34 @@ def cfg_base():
     return v
 
 
+def _shared_new(name):
+    """B9 새 위치 <하네스 홈>/shared/<name>(harness_paths.shared_dir). 실폴더로 있고 HOME 아래일 때만 그 경로, 아니면 None.
+    새 위치를 스스로 만들지 않는다 — 없으면 호출자가 옛 위치를 쓴다(B9 이동 전·임시 HOME 시험 격리 유지)."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_rl_harness_paths", os.path.join(HERE, "harness_paths.py"))
+        hp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hp)
+        p = os.path.join(hp.shared_dir(), name)
+    except Exception:  # noqa: BLE001 — 해석 실패는 옛 위치 폴백
+        return None
+    home = os.environ.get("HOME", "")
+    if not home.startswith("/") or not os.path.isdir(p):
+        return None
+    rp, rh = os.path.realpath(p), os.path.realpath(home)
+    return p if rp.startswith(rh.rstrip("/") + "/") else None
+
+
 def registry_dir():
+    """ROLE_REGISTRY_DIR → (ROLE_HOME_BASE 미지정일 때) B9 새 위치 shared/role_registry → 옛 위치 <home_base>/role_registry."""
     v = os.environ.get("ROLE_REGISTRY_DIR", "").strip()
-    return v or os.path.join(home_base(), "role_registry")
+    if v:
+        return v
+    if not os.environ.get("ROLE_HOME_BASE", "").strip():
+        n = _shared_new("role_registry")
+        if n:
+            return n
+    return os.path.join(home_base(), "role_registry")
 
 
 def atomic_write(path, text):
@@ -299,13 +324,62 @@ def _wt_main_of(path):
     return p[:i] if i > 0 else None
 
 
+_SUB_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+
+
+def sub_project_of(cwd=None):
+    """하위 프로젝트면 (저장소이름, 하위폴더이름), 아니면 None. 문자열·stat 판정만 한다.
+
+    D 에서 위로 .git(폴더·파일)이 있는 첫 폴더 R 을 찾는다. R 이 없거나 R==D 이면 None.
+    D 에서 R 직전까지 .claude 디렉터리를 가진 가장 가까운 폴더 S 가 하위 폴더다. 이름이 규칙에 안 맞으면 None.
+    저장소 이름은 R 이 <원본>/.claude/worktrees/<이름> 꼴이면 원본 폴더 이름, 아니면 R 의 폴더 이름이다.
+    """
+    try:
+        d = os.path.abspath(cwd or os.getcwd())
+        r = d
+        while not os.path.lexists(os.path.join(r, ".git")):
+            nr = os.path.dirname(r)
+            if nr == r:
+                return None
+            r = nr
+        if r == d:
+            return None
+        s = d
+        while s != r:
+            if os.path.isdir(os.path.join(s, ".claude")):
+                break
+            s = os.path.dirname(s)
+        else:
+            return None
+        sub = os.path.basename(s)
+        if not _SUB_NAME_RE.fullmatch(sub):
+            return None
+        repo = os.path.basename((_wt_main_of(r) or r).rstrip("/"))
+        return (repo, sub) if repo else None
+    except Exception:
+        return None
+
+
+def project_name(cwd=None, tmux_safe=False):
+    """화면용 프로젝트 이름. 하위면 '저장소.하위'(tmux_safe 면 '저장소+하위'), 아니면 기존 폴더 이름(대소문자 유지)."""
+    sp = sub_project_of(cwd)
+    if sp:
+        return sp[0] + ("+" if tmux_safe else ".") + sp[1]
+    c = (cwd or os.getcwd()).rstrip("/")
+    c = _wt_main_of(c) or c  # worktree 안이면 원본 폴더 이름
+    return os.path.basename(c) or "root"
+
+
 def project_slug(tmux_session=None, cwd=None):
     s = (tmux_session or "").strip()
     m = re.fullmatch(r"^claude-(.+)$", s)
     if m:
         p = m.group(1)
         q = re.sub(r"-\d+$", "", p)
-        return (q or p).lower()
+        return (q or p).replace("+", ".").lower()  # tmux 세션 이름의 '+' 는 '.' 의 대용 표기
+    sp = sub_project_of(cwd)
+    if sp:
+        return (sp[0] + "." + sp[1]).lower()
     c = (cwd or os.getcwd()).rstrip("/")
     c = _wt_main_of(c) or c  # worktree 안이면 원본 폴더 이름
     return (os.path.basename(c) or "root").lower()
@@ -2126,6 +2200,11 @@ def cmd_project_slug(a):
     return 0
 
 
+def cmd_project_name(a):
+    print(project_name(a.cwd, a.tmux_safe))
+    return 0
+
+
 _PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
@@ -2339,6 +2418,9 @@ def build_parser():
     q = add("project-slug", cmd_project_slug, sid=False)
     q.add_argument("--tmux-session")
     q.add_argument("--cwd")
+    q = add("project-name", cmd_project_name, sid=False)
+    q.add_argument("--cwd")
+    q.add_argument("--tmux-safe", action="store_true")
     q = add("project-dir", cmd_project_dir, sid=False)
     q.add_argument("name")
     return p

@@ -459,6 +459,7 @@ Hook_1순위_미적용_사유 (CLAUDE.md 재발방지 정책 요구):
   - 검증 2회 반복 실패 (동일 접근법)
   - 계획 변경 감지 (사용자가 TODO 업데이트)
 대응: 추측 금지 → odebug 또는 사용자 질문 (팀원은 질문 대상이 team-lead 이고 수단은 SendMessage(to="team-lead") 호출이다. 화면 텍스트 출력은 전달되지 않는다)
+판정기·계약·가드 변경 필요 발견 시 임의 수정 금지, team-lead 에 변경 제안(대상·이유·변경안) SendMessage 후 승인 대기
 ```
 
 ---
@@ -572,6 +573,23 @@ o5_Massive:
 임시 파일(시험용 스크립트·결과·임시 로그·임시 빌드물)은 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" ensure dev --uuid ${UUID}` 가 돌려준 `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/work/tmp/dev` 에만 둔다.
 저장소·프로젝트 루트·`/mnt/c` 에 만들지 않는다. 재사용할 시험 자산만 test_root 로 승격한다.
 사이클 끝 ofinish 4-0a 가 `work/` 를 지운다. 이 안내는 문서 규칙이며 물리 강제는 없다.
+
+팀원은 자기 전용 임시 폴더를 쓴다. `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" ensure dev --uuid ${UUID} --agent <자기 에이전트명>` 가 돌려준 `work/tmp/dev/<자기 에이전트명>/` 한 곳에만 임시 파일을 둔다.
+- `work/` 직속에 임의 이름의 폴더·파일을 만들지 않는다. `work/` 직속은 `{에이전트명}_result.json`·`{에이전트명}_handoff.md`·`respawn/`·규칙 문서처럼 정해진 보존물만 허용한다.
+- 결과·인계처럼 보존해야 하는 파일은 위 정해진 보존 경로에만 쓴다. 임시 폴더에 두면 정리 대상이 된다.
+- 작업을 마칠 때(완료 통보 직전) 자기 임시 폴더를 비운다. `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" clean dev --uuid ${UUID} --agent <자기 에이전트명>` 를 쓴다. 다른 팀원·다른 세션의 임시 폴더는 읽지도 지우지도 않는다.
+
+## 빌드 출력 규칙 (디스크 보호)
+
+빌드 출력(cargo `target`·`node_modules`·`bin`·`obj` 등 재생성 가능한 폴더)이 세션 work 와 디스크를 채우는 일을 막는 규칙이다.
+- 빌드 출력 폴더는 팀원 1명당 1곳만 쓴다. 같은 소스의 빌드 출력을 여러 곳에 두지 않는다.
+- 빌드용 저장소 사본(clone·worktree)은 팀원당 1개만 만든다. 빌드가 끝나면 그 사본과 빌드 출력을 팀원이 직접 지운다. `.git` 이 있는 저장소 사본은 미커밋 작업 보호를 위해 자동 정리가 지우지 않고 크기만 경고한다.
+- 빌드 출력은 `/mnt/c` 와 `~/.cache` 아래에 두지 않는다. `CARGO_TARGET_DIR`·`--target-dir` 같은 출력 위치 지정으로 자기 임시 폴더(`work/tmp/<단계>/<자기 이름>`) 아래에 둔다.
+- 표식 파일(`Cargo.toml` 옆 `target`, `package.json` 옆 `node_modules`)이 있는 재생성 폴더는 30분 넘게 쓰는 프로세스가 없고 안 바뀌면 `harness_cleanup.py --scope budget --apply` 가 자동으로 지운다. 그래도 끝낸 빌드 출력은 직접 지운다.
+- 같은 세션에서 빌드가 3개 이상 돌고 있을 때 빌드 명령을 내면 경고가 나온다(경고만, 차단 아님). 빌드는 한 번에 하나씩 순서대로 한다.
+- `/mnt/c` 여유가 15GB 미만이면 경고가 나오고 10GB 미만이면 팀원 spawn 이 차단된다(여유가 회복되면 자동 해제). 해당 hook 이 등록된 세션부터 적용된다.
+- 지우면 안 되는 폴더(증거·보고서 근거·`.git` 없는 저장소 사본)에는 일반 파일 `.harness_keep`(내용 무관, 기한 없음)을 둔다. symlink·디렉터리는 무시된다. 후보 폴더 바로 안이나 상위(세션 work 까지)에 두면 자동 삭제 3경로에서 제외되고 `held reason=keep_marker` 로 보고된다.
+- 재생성 폴더(`target`·`node_modules`)는 안쪽을 깊이 2·항목 2000 까지만 보고 상한에 걸리면 삭제하므로, 표식은 그 폴더 바로 안이나 상위 폴더에 둔다. 기존 폴더는 `--legacy-before`(기본 2026-11-25 00:00 KST) 이전 것이 `held reason=legacy_hold` 로 보류된다.
 
 ## unit 단계 산출물 (unit_result.json · F-UNIT-TEST)
 

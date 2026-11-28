@@ -57,6 +57,10 @@ CAND="$HOOK_DIR/candidates"
 PROMOTER="$HOOK_DIR/lib/guard_promote.sh"
 LOCK="$LOGD/guard_promote.lock"
 BOOT_OUT="$LOGD/guard_promote.boot.out"   # 분리 실행 자식의 고정 로그(마지막 줄 = 결과 1줄)
+# [harness-home M3 2026-11-26, ADR-092] 판 트리(release)에서는 부트를 실행하지 않는다 — legacy(AI 원본·worktree·/tmp 사본)는 무변경
+if [ -f "$HOOK_DIR/lib/harness_paths.sh" ] && ( . "$HOOK_DIR/lib/harness_paths.sh" 2>/dev/null && _gpb_m="" && hp_mode -v _gpb_m 2>/dev/null && [ "$_gpb_m" = release ] ); then
+  echo "REFUSE release_tree 판 트리($HOOK_DIR)에서는 부트를 실행하지 않는다"; exit 1
+fi
 WORK=""
 BOOT_NONCE=""
 CHILD_MODE=0

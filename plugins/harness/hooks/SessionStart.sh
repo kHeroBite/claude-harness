@@ -52,6 +52,75 @@ declare -F _mirror_delete >/dev/null 2>&1 || _mirror_delete() { :; }
 # 현재 세션 UUID 추출 (INPUT JSON에서, 없으면 빈 문자열)
 CURRENT_UUID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null || echo "")
 
+# --- [HARNESS-MODE-LOG] 세션 시작 모드 로그 1줄 (C4-69 입력, 2026-11-26) ---
+# 형식: '<시각> mode=<release|legacy> sid=<id> cfg=<설정 폴더> hooks_link=<그 폴더 hooks 링크 대상> hook_prefix=<첫 hook 명령 접두>'
+# 위치: 해석 모듈(harness_paths) logs_dir 의 session_mode.log. 1MB 를 넘으면 뒤쪽 512KB 만 남긴다. 모든 실패는 무시한다(출력 없음).
+# mode 는 settings 렌더 모드(전환 표식 + active)가 아니라 이 hook 이 판 트리에서 도는지 보는 실행 위치 모드(harness_paths.mode)다.
+# 교체·추가는 logs 폴더 flock 안에서 한다(동시 시작 세션의 줄이 교체에 지워지지 않게).
+_ss_mode_log() {
+  local _hd
+  _hd=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P) || return 0
+  [[ -f "$_hd/lib/harness_paths.py" ]] || return 0
+  timeout 2 python3 -B - "$_hd" "${CURRENT_UUID:-}" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" >/dev/null 2>&1 <<'PY'
+import fcntl, json, os, re, sys, time
+hd, sid, cfg = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, os.path.join(hd, "lib"))
+import harness_paths as hp
+hp.init(self_path=hd)
+mode, ld = hp.mode(), hp.logs_dir()
+def clean(v):
+    v = re.sub(r"\s", "_", v or "")
+    return v or "none"
+hl = os.path.join(cfg, "hooks")
+link = "none"
+if os.path.islink(hl):
+    t = os.readlink(hl)
+    link = t if t.startswith("/") else os.path.normpath(os.path.join(cfg, t))
+prefix = "none"
+try:
+    with open(os.path.join(cfg, "settings.json"), encoding="utf-8") as f:
+        hooks = (json.load(f) or {}).get("hooks") or {}
+    cmds = [str(h.get("command")) for ents in hooks.values() for ent in (ents or [])
+            for h in ((ent or {}).get("hooks") or []) if isinstance(h, dict) and h.get("command")]
+    for tok in (cmds[0].split() if cmds else []):
+        if tok.startswith("/") and "/hooks/" in tok:
+            prefix = tok[: tok.index("/hooks/") + len("/hooks/")]
+            break
+except (OSError, ValueError, AttributeError, TypeError):
+    pass
+sid = sid if re.fullmatch(r"[0-9A-Za-z-]{1,64}", sid or "") else "none"
+line = "%s mode=%s sid=%s cfg=%s hooks_link=%s hook_prefix=%s\n" % (
+    time.strftime("%Y-%m-%dT%H:%M:%S"), mode, sid, clean(cfg), clean(link), clean(prefix))
+os.makedirs(ld, exist_ok=True)
+p = os.path.join(ld, "session_mode.log")
+lk = os.open(ld, os.O_RDONLY)
+try:
+    fcntl.flock(lk, fcntl.LOCK_EX)
+    try:
+        if os.path.getsize(p) > 1048576:
+            with open(p, "rb") as f:
+                f.seek(-524288, 2)
+                tail = f.read()
+            tail = tail[tail.find(b"\n") + 1:]
+            tmp = p + ".tmp%d" % os.getpid()
+            with open(tmp, "wb") as f:
+                f.write(tail)
+            os.replace(tmp, p)
+    except OSError:
+        pass
+    fd = os.open(p, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, line.encode("utf-8"))
+    finally:
+        os.close(fd)
+finally:
+    os.close(lk)
+PY
+  return 0
+}
+_ss_mode_log 2>/dev/null || true
+# --- [HARNESS-MODE-LOG] end ---
+
 # --- [OIA-HYBRID-CTX-RESET] 세션 시작(startup·resume·clear·compact 전부) 시 전문 적재 표식 리셋 (2026-11-21, ADR-079) ---
 # 배경: 혼합형은 "이 대화에 oia 스킬 본문이 이미 있다"를 oia_full_loaded 로 기억한다. 새 대화·압축 뒤에는 본문이 없으므로 지운다.
 # 동작: 자기 세션 폴더(두 base 를 realpath 로 합쳐 중복 제거, 폴더 링크는 따라간다)에서 oia_full_loaded 를 지우고
@@ -142,6 +211,10 @@ _check_settings_drift
 # ── 자기 CCD settings.json hooks 자동 동기화 (사이클219) ──
 # 목적: 실행 중 세션 사본이 정본 hooks 와 갈라지는 것을 시작 때 바로잡는다. 자기 CCD(/tmp/cc-*)의 hooks 키만 교체, 실패해도 세션 시작을 막지 않음.
 source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/settings_session_sync.sh" 2>/dev/null && settings_session_sync "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/settings_hooks_sync.py" 2>/dev/null || true
+
+# ── [HARNESS-DEPLOY-LAG] 하네스 미배포 차이 알림 1줄 (C4-65, 2026-11-26) — active 표식 commit ≠ AI HEAD 일 때만 출력, 1초 상한·실패 무시 ──
+#    ~/.harness/active 가 없으면(전환 전 legacy) 점검기도 무출력이므로 python 을 띄우지 않는다.
+[[ -e "$HOME/.harness/active" ]] && timeout 2 python3 -B "$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)/../scripts/harness_deploy_lag.py" 2>/dev/null </dev/null || true
 
 # ── hooks 정합 점검 (정본 vs CCD vs HOME settings.json) ──
 # 목적: 세션별 CCD settings.json 이 정본 hooks 와 갈라진 상태를 조기 경고
@@ -314,7 +387,26 @@ fi
   # 소문자 /mnt/c/DATA/Project/ai/ 경로 oio 즉시 SIGKILL (원인 1)
   pkill -KILL -f '/mnt/c/DATA/Project/ai/MCP-Servers/' 2>/dev/null
   # oio orphan 정리 (ppid 조건 검사)
-  for _pid in $(pgrep -f 'oio-mcp-server/server.py' 2>/dev/null); do
+  # [C5 D-27] 판 트리(~/.harness/releases/<판>/plugins/harness/mcp-servers/oio/server.py)·oio-rs 래퍼(run.sh)·
+  #  oio-rs 바이너리에서 뜬 서버도 찾는다. 명령줄 부분 문자열이 아니라 앞쪽 인자 원소의 경로 끝으로만 판정한다
+  #  (bash -c 문자열·인자에 경로가 들어 있는 다른 프로세스를 오인해 죽이지 않게). 같은 함수가 PostToolUse_const_reload.sh 에 있다.
+  _is_oio_server_pid() {  # $1=pid → 0 이면 oio 서버
+    local _i=0 _a
+    [ -r "/proc/$1/cmdline" ] || return 1
+    while IFS= read -r -d '' _a; do
+      case "$_a" in
+        *oio-mcp-server/server.py|*/mcp-servers/oio/server.py|*/mcp-servers/oio-rs/run.sh) return 0 ;;
+      esac
+      if [ "$_i" -eq 0 ]; then
+        case "$_a" in oio-rs|*/oio-rs) return 0 ;; esac
+      fi
+      _i=$((_i + 1))
+      [ "$_i" -ge 4 ] && break
+    done 2>/dev/null < "/proc/$1/cmdline"
+    return 1
+  }
+  for _pid in $(pgrep -f 'server\.py|oio-rs' 2>/dev/null); do
+    _is_oio_server_pid "$_pid" || continue
     _ppid=$(awk '/^PPid:/ {print $2}' /proc/$_pid/status 2>/dev/null)
     [[ -z "$_ppid" ]] && continue
     # 조건 1: ppid=1 (이미 orphan)
@@ -774,3 +866,28 @@ _ss_resume_reinject() {
   return 0
 }
 _ss_resume_reinject 2>/dev/null || true
+
+# ── [ORPHAN-TEAMLESS] resume·startup 시 자기 세션의 연락 불가 고아 팀원 경고 (2026-11-25, 인계 D) ──
+# 목적: /exit 뒤 같은 세션을 다시 열면 teams 폴더는 지워지는데 팀원 프로세스가 살아남아 agent_cap 이 같은 이름 재spawn 을
+#       막는 교착을 알린다. dry-run 결과만 보고하고 자동 종료는 하지 않는다(사용자 확인 없는 프로세스 종료 회피, boot-stale H-2 와 분리).
+# 실패·시간 초과·대상 0 은 무출력이다(fail-open). 시험용 env: SS_TEAMLESS_REAPER·SS_TEAMLESS_GRACE_MIN.
+_ss_teamless_warn() {
+  [[ -z "$CURRENT_UUID" ]] && return 0
+  local _src _rp _out _n _names _cmd
+  _src=$(echo "$INPUT" | jq -r '.source // empty' 2>/dev/null)
+  case "$_src" in
+    startup|resume) ;;
+    *) return 0 ;;
+  esac
+  _rp="${SS_TEAMLESS_REAPER:-${HARNESS_HOME:-$HOME/.harness}/current/scripts/teammate_reaper.py}"
+  [[ -r "$_rp" ]] || return 0
+  _out=$(timeout 3 python3 -B "$_rp" --teamless --uuid "$CURRENT_UUID" --teamless-grace-min "${SS_TEAMLESS_GRACE_MIN:-2}" --json 2>/dev/null </dev/null) || return 0
+  _n=$(echo "$_out" | jq -r '.teamless.targets // 0' 2>/dev/null) || return 0
+  [[ "$_n" =~ ^[0-9]+$ ]] || return 0
+  (( _n > 0 )) || return 0
+  _names=$(echo "$_out" | jq -r '[.teamless.items[] | select(.action != "none") | .name] | join(", ")' 2>/dev/null) || return 0
+  _cmd="python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/teammate_reaper.py --teamless --uuid $CURRENT_UUID --apply"
+  echo "⚠️ [ORPHAN-TEAMLESS] 이 세션의 연락 불가 고아 팀원 ${_n}개(${_names}) — 같은 이름 재spawn 이 상한에 막힐 수 있다. 회수: ${_cmd} (--apply 없이 먼저 대상 확인)"
+  return 0
+}
+_ss_teamless_warn 2>/dev/null || true

@@ -27,6 +27,7 @@ invocation:
              prompt="Skill('odebug') 호출. 내부_호출=true. 사용자 요구사항: {원문}. PIPELINE_UUID={UUID}")
     4. 완료 수신 → ofinish(경량 — TeamDelete + IDLE)
   state_원칙: IDLE 유지 (state=PLAN/DEV/TEST 설정 절대 금지)
+  F-IDLE-SPAWN: IDLE spawn 은 사용자가 직접 입력한 /odebug 턴에만 통과하며 name 은 `odebug-` 로 시작해야 한다. 자유 문장은 oia 가 ok 로 바꾼다.
 
 내부_호출 (otest_run/ok_pipeline/otest_ux/odev에서 호출 시 또는 내부_호출=true 플래그):
   판단_기준: 호출 컨텍스트가 팀에이전트 (PIPELINE_UUID 보유) 또는 내부_호출=true 명시

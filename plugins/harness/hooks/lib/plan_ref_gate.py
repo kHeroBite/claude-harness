@@ -120,13 +120,40 @@ def 반영예정_해당없음(본문):
     return bool(p and p["반영예정_해당없음"] and not p["반영예정"])
 
 
-def 최신_계획서(session_dir):
-    plans = os.path.join(session_dir, "plans")
+def _conv_수(c):
+    """[D13-CURCONV] conv_<숫자 8~16자리> 를 비교용 12자리 문자열로 바꾼다(짧으면 뒤를 0 으로 채움). 형식이 아니면 None."""
+    m = re.fullmatch(r"conv_(\d{8,16})", c or "")
+    return m.group(1)[:12].ljust(12, "0") if m else None
+
+
+def 현재_conv(session_dir):
+    """[D13-CURCONV 2026-11-26] 이번 사이클 conv.
+
+    conv_id 파일은 사용자 입력(UserPromptSubmit)에서만 새로 발급되므로 autoloop·carryover 로 이어진 사이클에서는
+    옛 값으로 남는다. 그래서 conv_id 파일 값과 plans/ 의 oplan_conv_<숫자>.md(정확 일치, review·_v2 등 제외)
+    이름 중 가장 큰 값(시각 기반이라 큰 값이 최신)을 쓴다. conv_id 파일이 conv_<숫자> 꼴이 아니면 종전대로 그 값을 쓴다.
+    """
     try:
         with open(os.path.join(session_dir, "conv_id"), encoding="utf-8") as f:
             cid = f.readline().strip()
     except OSError:
         cid = ""
+    best_n = _conv_수(cid)
+    if best_n is None:
+        return cid
+    for p in glob.glob(os.path.join(session_dir, "plans", "oplan_conv_*.md")):
+        m = re.fullmatch(r"oplan_(conv_\d{8,16})\.md", os.path.basename(p))
+        n = _conv_수(m.group(1)) if m else None
+        # [D13-NOLINK] 심볼릭 링크와 실제 위치가 세션 폴더 밖인 파일은 후보가 아니다
+        if n is not None and n > best_n and os.path.isfile(p) and not os.path.islink(p) \
+                and os.path.realpath(p).startswith(os.path.realpath(session_dir) + os.sep):
+            cid, best_n = m.group(1), n
+    return cid
+
+
+def 최신_계획서(session_dir):
+    plans = os.path.join(session_dir, "plans")
+    cid = 현재_conv(session_dir)  # [D13-CURCONV] conv_id 파일이 옛 사이클 값이어도 이번 사이클 계획서를 찾는다
     if cid and re.fullmatch(r"[A-Za-z0-9_.-]+", cid):
         후보 = os.path.join(plans, "oplan_%s.md" % cid)
         if os.path.isfile(후보):

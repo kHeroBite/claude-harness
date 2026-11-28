@@ -48,7 +48,7 @@
   "install-github-app"
  ],
  "special_candidates": {
-  "direct": "직접 답변(A, 파일 수정 없는 질의 응답)",
+  "direct": "직접 답변(A, 메인이 에이전트 없이 끝낼 수 있는 질의 — 파일 수정 없음, 다파일 조사·검증·분석 위임 아님)",
   "queue": "큐잉(현 사이클 뒤 처리)",
   "sendmessage": "팀원 위임(B, SendMessage)",
   "spawn:oi-fix": "수정 명령 팀원(oi-fix-N) spawn",
@@ -361,6 +361,20 @@
    "reason": "질문 → 직접 답변"
   }
  ],
+ "idle_agent_map": {
+  "note": "파이프라인 밖(IDLE·EARLY_TERM) 자유 문장에서 에이전트 위임 스킬 후보를 ok 로 바꾼다. 메인이 파이프라인 밖에서 에이전트를 띄우는 길은 F-IDLE-SPAWN 이 막기 때문이다. 슬래시 lane(사용자가 직접 입력)과 oimprove(Agent spawn 없음)·oroof(반복 감지 표식으로 통과)는 대상이 아니다.",
+  "states": [
+   "IDLE",
+   "EARLY_TERM"
+  ],
+  "map": {
+   "odebug": "ok",
+   "oopus": "ok",
+   "osonnet": "ok",
+   "ohaiku": "ok",
+   "oteam": "ok"
+  }
+ },
  "never_auto": [
   "ogrill",
   "oqa",
@@ -369,7 +383,9 @@
   "oplan_consult",
   "oia",
   "ox",
-  "odtgwaiver"
+  "odtgwaiver",
+  "odeploywaiver",
+  "ocrudwaiver"
  ],
  "direct_map": {
   "oplan_debate": "okdebate",
@@ -655,6 +671,16 @@
    "arg_kind": "none",
    "category": "util",
    "auto_candidate": true
+  },
+  "ocrudwaiver": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
+  },
+  "odeploywaiver": {
+   "arg_kind": "freetext",
+   "category": "util",
+   "auto_candidate": false
   },
   "odtgwaiver": {
    "arg_kind": "freetext",
@@ -1012,6 +1038,11 @@
    "arg_kind": "pipeline",
    "category": "pipeline",
    "auto_candidate": true
+  },
+  "otodo": {
+   "arg_kind": "none",
+   "category": "util",
+   "auto_candidate": false
   },
   "oupgrade": {
    "arg_kind": "freetext",

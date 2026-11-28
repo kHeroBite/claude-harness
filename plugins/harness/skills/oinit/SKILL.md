@@ -81,6 +81,19 @@ ofinish_내_호출 (자동):
   - Step 9(파이프라인 재개 판단) 실행 — 비정상 상황 복구 목적
 ```
 
+### ofinish 내 호출 묶음
+
+ofinish 안에서 호출될 때만 적용한다(독립 실행 `/oinit` 은 아래 기존 Step 절차 그대로).
+
+```yaml
+ofinish_내_호출_묶음:
+  1. Step 0·2·3 + ps 실측: 읽기 전용 셸 1회로 묶어 실행한다(스크립트 존재 확인·team-report·dry-run·ps 점검을 순차로 한 번에, 단계마다 rc 를 따로 잡아 다음 단계를 막지 않는다).
+  2. dry-run 에 kill 대상이 있을 때만 Step 5 `team-cleanup.sh --force` 를 1회 실행한다. 대상이 없으면 건너뛴다.
+  3. Step 7 의 roster 정리·agent_keep 정리는 건너뛴다 — ofinish 의 `harness_cleanup.py --scope finish` 의 flags 단계와 `--stages preidle` 이 한다. TaskStop 대상 확인(TASKSTOP_PENDING)만 유지한다.
+  4. Step 8 마커 기록은 1회로 처리한다.
+  유지: 쓰기·상태 전이는 계속 개별 도구 호출이며 병렬 호출 금지(L-197)다.
+```
+
 ---
 
 ## 실행 주체 결정 원칙 (L-360)

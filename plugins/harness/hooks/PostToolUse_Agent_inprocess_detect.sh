@@ -40,7 +40,10 @@ set -u
 _HOOK_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _HOOK_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 [ -r "${_HOOK_DIR}/lib/session_id.sh" ] || _HOOK_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 
-for _sw in "${_HOOK_DIR}/DISABLE_INPROCESS_DETECT" "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_INPROCESS_DETECT"; do
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_INPROCESS_DETECT "self:${_HOOK_DIR}" 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${_HOOK_DIR}/DISABLE_INPROCESS_DETECT"
+_HP_SW2=; hp_switch_file -v _HP_SW2 DISABLE_INPROCESS_DETECT home 2>/dev/null && [ -n "$_HP_SW2" ] || _HP_SW2="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_INPROCESS_DETECT"
+for _sw in "$_HP_SW1" "$_HP_SW2"; do
   [ -f "$_sw" ] && exit 0
 done
 

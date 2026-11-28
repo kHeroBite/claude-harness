@@ -18,7 +18,7 @@
       그 디렉터리가 있으면 README.md(도구 색인)를 없을 때만 만든다. 없는 디렉터리는 만들지 않는다.
     - <루트>/.claude/rules/docs-map.md 가 있으면 `plan/README.md` 행을 정확히 1줄 넣는다.
       <test_root>/README.md 가 실재(또는 이번에 생성)할 때만 그 행도 1줄 넣는다.
-    - 경로 우선순위: --test-root > <루트>/.claude/docs_gate.json canon > 기본값(plan, test).
+    - 경로 우선순위: --test-root > <루트>/.harness/docs_gate.json(없으면 .claude/docs_gate.json) canon > 기본값(plan, test).
     - --profile 을 생략하면 저장소 모양으로 제안한다(DATABASE.md·화면/서버 흔적 → product,
       .claude/hooks·scripts 위주 → tool, 그 외 small).
 
@@ -77,7 +77,11 @@ def json_읽기(경로):
 
 
 def canon_설정(루트):
-    값 = json_읽기(os.path.join(루트, ".claude", "docs_gate.json"))
+    # [BP 2026-11-26] .harness/docs_gate.json(새 위치) 우선, 없으면 .claude/docs_gate.json(옛 위치) — canon_root.bp_path 와 같은 규칙
+    경로 = os.path.join(루트, ".harness", "docs_gate.json")
+    if not os.path.isfile(경로):
+        경로 = os.path.join(루트, ".claude", "docs_gate.json")
+    값 = json_읽기(경로)
     값 = 값.get("canon") if isinstance(값, dict) else None
     return 값 if isinstance(값, dict) else {}
 

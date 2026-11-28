@@ -55,6 +55,22 @@ def _cfg():
     return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 
 
+def _harness_paths():
+    """같은 lib 폴더의 경로 해석 모듈(harness_paths.py)을 경로로 적재한다(sys.path 를 건드리지 않는다, 1회 캐시)."""
+    global _HP_MOD
+    if _HP_MOD is None:
+        import importlib.util
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "harness_paths.py")
+        spec = importlib.util.spec_from_file_location("_hlog_harness_paths", p)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _HP_MOD = m
+    return _HP_MOD
+
+
+_HP_MOD = None
+
+
 def log_dir(scope):
     o = os.environ.get("HLOG_DIR")
     if o:
@@ -65,7 +81,15 @@ def log_dir(scope):
             return None
         return os.path.join(_cfg(), "session-env", u, "logs")
     if scope == "harness":
-        return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
+        # legacy 는 지금처럼 hooks/logs 리터럴, release(판 트리) 일 때만 해석 모듈 값. 해석 실패 시 리터럴(B3, ADR-092).
+        d = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
+        try:
+            harness_paths = _harness_paths()
+            if harness_paths.mode() == "release":
+                d = harness_paths.logs_dir()
+        except Exception:
+            pass
+        return d
     if scope == "global":
         return os.path.join(_cfg(), "logs")
     return None

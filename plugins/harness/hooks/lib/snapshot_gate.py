@@ -409,6 +409,18 @@ def _covered(have, table, where):
     return where is not None and where in ws
 
 
+def _switch_path():
+    """비상 스위치 파일 경로(안내 문구용) — harness_paths 경유, 실패하면 기존 리터럴 위치."""
+    try:
+        d = os.path.dirname(os.path.abspath(__file__))
+        if d not in sys.path:
+            sys.path.insert(0, d)
+        import harness_paths
+        return harness_paths.switch_file("DISABLE_SNAPSHOT_GATE", "home")
+    except Exception:
+        return os.path.join(os.path.expanduser("~"), ".claude", "hooks", "DISABLE_SNAPSHOT_GATE")
+
+
 def main():
     sdir = os.environ.get("SG_SESSION_DIR", "")
     if not sdir or not os.path.isdir(sdir):
@@ -442,8 +454,17 @@ def main():
         return
     ev = os.path.join(sdir, "evidence")
     msg = (
-        ('🚫 [snapshot_gate L-1200] 실업무 테이블 UPDATE/DELETE 전 스냅샷이 없습니다: %s\n먼저 대상 행을 SELECT 해 다음 규약 파일로 저장한 뒤 다시 실행하세요.\n  경로: %s/snapshot_<테이블>_<HHMMSS>.json\n  형식: {"table":"스키마.테이블","where":"조건","rows":[SELECT 결과 행...],"taken_at":"ISO8601"}\n  where 는 실행할 문장의 WHERE 를 그대로 옮겨 적는다(대소문자·백틱·공백·끝 \';\'·ORDER BY/LIMIT 은 무시). "*" 는 테이블 전체 스냅샷이며 WHERE 없는 문장은 "*" 만 덮는다.\n  신선도 기준: taken_at 이 이번 파이프라인 시작 이후(시작 기록이 없으면 최근 6시간)이고 현재+60초 이내여야 한다.\n테스트 표식 행만 대상이면 WHERE 에 = 또는 LIKE \'…[c<사이클>test]…\' 조건을 넣고 OR/NOT 을 쓰지 않으면 통과합니다(주석·SET 값 속 표식은 불인정, INSERT 는 대상 아님).\n오탐이면 근거를 team-lead 에 보고한다 — 메인이 판정해 비상 스위치를 쓴다(사람 승인 절차 없음): touch ' + (os.environ.get("HARNESS_HOME") or os.path.expanduser("~/.harness")) + "/current" + '/hooks/DISABLE_SNAPSHOT_GATE')
-    ) % (", ".join(missing), ev)
+        "🚫 [snapshot_gate L-1200] 실업무 테이블 UPDATE/DELETE 전 스냅샷이 없습니다: %s\n"
+        "먼저 대상 행을 SELECT 해 다음 규약 파일로 저장한 뒤 다시 실행하세요.\n"
+        "  경로: %s/snapshot_<테이블>_<HHMMSS>.json\n"
+        "  형식: {\"table\":\"스키마.테이블\",\"where\":\"조건\",\"rows\":[SELECT 결과 행...],\"taken_at\":\"ISO8601\"}\n"
+        "  where 는 실행할 문장의 WHERE 를 그대로 옮겨 적는다(대소문자·백틱·공백·끝 ';'·ORDER BY/LIMIT 은 무시). "
+        "\"*\" 는 테이블 전체 스냅샷이며 WHERE 없는 문장은 \"*\" 만 덮는다.\n"
+        "  신선도 기준: taken_at 이 이번 파이프라인 시작 이후(시작 기록이 없으면 최근 6시간)이고 현재+60초 이내여야 한다.\n"
+        "테스트 표식 행만 대상이면 WHERE 에 = 또는 LIKE '…[c<사이클>test]…' 조건을 넣고 OR/NOT 을 쓰지 않으면 통과합니다"
+        "(주석·SET 값 속 표식은 불인정, INSERT 는 대상 아님).\n"
+        "오탐이면 근거를 team-lead 에 보고한다 — 메인이 판정해 비상 스위치를 쓴다(사람 승인 절차 없음): touch %s"
+    ) % (", ".join(missing), ev, _switch_path())
     if mode == "warn":
         out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg}}
     else:

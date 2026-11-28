@@ -15,7 +15,9 @@ INPUT="$(cat 2>/dev/null || true)"
 [ -z "$INPUT" ] && exit 0
 
 # 비상 스위치
-[ -f "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_MAIN_EDIT_GUARD" ] && exit 0
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_MAIN_EDIT_GUARD config 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_MAIN_EDIT_GUARD"
+[ -f "$_HP_SW1" ] && exit 0
 
 # 팀에이전트는 통과 (그들이 수정하는 것이 정상 경로다)
 [ -n "${PIPELINE_UUID:-}" ] && exit 0

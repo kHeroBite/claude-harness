@@ -23,7 +23,9 @@ HOOKS_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 LIB="${HOOKS_DIR}/lib/report_guard.sh"
 
 # E0 — 긴급 정지 파일
-[[ -f "${HOOKS_DIR}/DISABLE_REPORT_GUARD" ]] && exit 0
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_REPORT_GUARD home 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${HOOKS_DIR}/DISABLE_REPORT_GUARD"
+[[ -f "$_HP_SW1" ]] && exit 0
 
 # E10 — 의존 도구 부재 시 통과
 command -v jq >/dev/null 2>&1 || exit 0

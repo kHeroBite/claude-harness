@@ -37,17 +37,19 @@ _HOOK_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 #   약 62분간 남아 그동안 ★전 세션★ 의 DONE 게이트가 꺼져 있었다. 이 hook 은 5개 프로젝트 공유다.
 #   ⇒ mtime 기준 DONE_GATE_SWITCH_TTL_MIN(기본 120)분 이내만 인정하고, 초과하면 무시하고 게이트를 계속한다.
 #   삭제는 하지 않는다(사용자 소유 파일) — 경고만 남긴다. mtime 판독 실패도 "오래됨"과 같이 무시 쪽으로 간다.
-if [[ -f "${_HOOK_DIR}/DISABLE_DONE_GATE" ]]; then
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_DONE_GATE home 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${_HOOK_DIR}/DISABLE_DONE_GATE"
+if [[ -f "$_HP_SW1" ]]; then
   _SW_TTL_MIN="${DONE_GATE_SWITCH_TTL_MIN:-120}"
   [[ "$_SW_TTL_MIN" =~ ^[0-9]+$ ]] || _SW_TTL_MIN=120
-  _SW_MTIME=$(stat -c %Y "${_HOOK_DIR}/DISABLE_DONE_GATE" 2>/dev/null) || _SW_MTIME=""
+  _SW_MTIME=$(stat -c %Y "$_HP_SW1" 2>/dev/null) || _SW_MTIME=""
   _SW_NOW=$(date +%s)
   if [[ "$_SW_MTIME" =~ ^[0-9]+$ ]] && (( _SW_NOW - _SW_MTIME <= _SW_TTL_MIN * 60 )); then
     exit 0
   fi
   _SW_AGE="미상"
   [[ "$_SW_MTIME" =~ ^[0-9]+$ ]] && _SW_AGE="$(( (_SW_NOW - _SW_MTIME) / 60 ))분"
-  _SW_MSG="⚠️ [done_gate] DISABLE_DONE_GATE 가 ${_SW_AGE} 지나 상한(${_SW_TTL_MIN}분)을 넘었다 — 스위치를 무시하고 게이트를 검사한다. 다시 필요하면 touch 로 갱신하고, 끝나면 삭제하라: ${_HOOK_DIR}/DISABLE_DONE_GATE"
+  _SW_MSG="⚠️ [done_gate] DISABLE_DONE_GATE 가 ${_SW_AGE} 지나 상한(${_SW_TTL_MIN}분)을 넘었다 — 스위치를 무시하고 게이트를 검사한다. 다시 필요하면 touch 로 갱신하고, 끝나면 삭제하라: ${_HP_SW1}"
   echo "$_SW_MSG" >&2
   mkdir -p "$HOME/.claude/logs" 2>/dev/null
   echo "$(date '+%Y-%m-%dT%H:%M:%S%z') SWITCH-EXPIRED age=${_SW_AGE} ttl=${_SW_TTL_MIN}m" >> "$HOME/.claude/logs/done_gate_switch.log" 2>/dev/null || true
@@ -118,6 +120,8 @@ case "$_VALUE" in
   DONE|DONE\ *) _DG_VAL="DONE" ;;
   FINISH|FINISH\ *) _DG_VAL="FINISH" ;;
   EARLY_TERM|EARLY_TERM\ *) _DG_VAL="EARLY_TERM" ;;
+  # [C8 batch 2] IDLE 은 현재 state 가 FINISH 일 때만 4-7 로 다시 판정한다(4단계 뒤 검사). 그 밖의 IDLE 은 종전대로 통과.
+  IDLE|IDLE\ *) _DG_VAL="IDLE" ;;
   *) exit 0 ;;
 esac
 
@@ -187,6 +191,17 @@ _log() {
 #   코어 파일·python3 부재 → 무설정과 같이 통과(로그 1줄). 시간 초과·실행 실패·빈 출력·JSON 아님·알 수 없는 decision → 차단
 #   (판정불가는 통과가 아니다). 5단계 tier 필터보다 앞이라 O1~O3·marker 모드(Hd3)도 대상이다. 팀원 호출은 3단계에서 이미 빠진다.
 #   프로젝트 디렉터리는 qa_tier_decl_path 와 같은 규칙(입력 .cwd → $CLAUDE_PROJECT_DIR → $PWD 중 처음 실존하는 디렉터리)이다.
+# [C8 batch 2] O1·O2 의 FINISH 뒤 변경(Step 7.5 커밋 등)을 IDLE 전이에서 다시 본다. tier 는 classification(없으면 빈 값)을 넘기고
+#   실제 판정 tier·요약 비교는 코어가 FINISH 통과 표식(logs/gas_cache/dtg-finish-<해시>.res)으로 한다(--value IDLE).
+#   docs_gate_tier 에 기대지 않는다 — 문서 갱신 게이트가 IDLE 판정 직후 지우고, 코어 표식이 tier 원천이기 때문이다.
+if [[ "$_DG_VAL" == "IDLE" ]]; then
+  _DG_CUR=$(head -n 1 "${SESSION_DIR}/state" 2>/dev/null) || _DG_CUR=""
+  _DG_CUR="${_DG_CUR%% *}"
+  if [[ "$_DG_CUR" != "FINISH" ]]; then
+    _log "DTG-IDLE-SKIP state=${_DG_CUR:-없음} — FINISH 에서 온 IDLE 만 재판정"
+    exit 0
+  fi
+fi
 if [[ "$_DG_VAL" == "EARLY_TERM" ]]; then
   _log "DTG-EARLY_TERM 무차단 — 성공 주장이 아닌 전이(배포 시험 게이트 미적용) value=${_VALUE}"
   exit 0
@@ -202,8 +217,9 @@ if [[ -f "$_DTG_CORE" ]] && command -v python3 >/dev/null 2>&1; then
   _DTG_TIER=$(tr -d '[:space:]' < "${SESSION_DIR}/classification" 2>/dev/null | tr '[:lower:]' '[:upper:]') || _DTG_TIER=""
   _DTG_TO="${DTG_PLAN_TIMEOUT:-25}"
   [[ "$_DTG_TO" =~ ^[0-9]+$ && "$_DTG_TO" -ge 1 ]] || _DTG_TO=25
+  _DTG_BUD=$(( _DTG_TO - 3 )); [[ "$_DTG_BUD" -ge 5 ]] || _DTG_BUD=5   # [C8] 코어 마감 예산 DTG_CORE_BUDGET
   _DTG_RC=0
-  _DTG_OUT=$(timeout "$_DTG_TO" python3 -B "$_DTG_CORE" plan --project "$_DTG_PROJ" --session-dir "$SESSION_DIR" \
+  _DTG_OUT=$(DTG_CORE_BUDGET="$_DTG_BUD" timeout "$_DTG_TO" python3 -B "$_DTG_CORE" plan --project "$_DTG_PROJ" --session-dir "$SESSION_DIR" \
     --tier "$_DTG_TIER" --value "$_DG_VAL" </dev/null 2>/dev/null) || _DTG_RC=$?
   _DTG_DEC=""; _DTG_RSN=""; _DTG_NEXT=""; _DTG_PRB=""; _DTG_LOGF=""
   if [[ "$_DTG_RC" -eq 0 && -n "$_DTG_OUT" ]]; then
@@ -272,6 +288,10 @@ else
 fi
 if [[ "$_DG_VAL" == "FINISH" ]]; then
   _log "DTG-FINISH-PASS value=${_VALUE} — 배포 시험 게이트 통과, FINISH 는 4-7 외 블록을 검사하지 않음"
+  exit 0
+fi
+if [[ "$_DG_VAL" == "IDLE" ]]; then
+  _log "DTG-IDLE-PASS value=${_VALUE} — FINISH→IDLE 배포 시험 게이트 재판정 통과, IDLE 은 4-7 외 블록을 검사하지 않음"
   exit 0
 fi
 

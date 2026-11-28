@@ -28,6 +28,8 @@ import sys
 import time
 
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# 정본 전환 뒤 세션 폴더 실체 꼴 …/work/<실행기 ID>/env/<UUID>/
+WORK_ENV_RE = re.compile(r"/work/[A-Za-z0-9][A-Za-z0-9._-]*/env/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/")
 PARENT_RE = re.compile(r"--parent-session-id\s+(" + UUID_RE.pattern + r")")
 
 LEDGER_DIR = "file_ledger"
@@ -313,12 +315,19 @@ def maybe_spawn_snapshot(sess, root, cur_start):
 
 
 def _valid_sess(sess):
-    """래퍼가 넘긴 세션 폴더가 <base>/session-env/<UUID> 형식의 기존 폴더인지 확인."""
+    """래퍼가 넘긴 세션 폴더가 <base>/session-env/<UUID> 또는 정본 전환 뒤의 실체
+    <하네스 홈>/work/<실행기 ID>/env/<UUID> 형식의 기존 폴더인지 확인(실경로 기준)."""
     if not sess:
         return None
     sess = os.path.realpath(sess)
-    if (os.path.isdir(sess) and UUID_RE.fullmatch(os.path.basename(sess))
-            and os.path.basename(os.path.dirname(sess)) == "session-env"):
+    if not (os.path.isdir(sess) and UUID_RE.fullmatch(os.path.basename(sess))):
+        return None
+    parent = os.path.dirname(sess)
+    if os.path.basename(parent) == "session-env":
+        return sess
+    # work/<실행기 ID>/env/<UUID> — 부모 이름 env, 그 두 단계 위 이름 work
+    if (os.path.basename(parent) == "env"
+            and os.path.basename(os.path.dirname(os.path.dirname(parent))) == "work"):
         return sess
     return None
 
@@ -383,7 +392,8 @@ def cmd_record(raw, sess=None, ts=None):
     if not sess:
         return
     items = classify(tool, ti, resp, str(data.get("cwd") or ""))
-    items = [(op, p) for op, p in items if "/session-env/" not in p + "/"]
+    # 세션 폴더 쓰기는 장부 대상 밖이다. 경로는 실경로라 링크 세션은 work/<실행기 ID>/env/<UUID> 로 풀린다.
+    items = [(op, p) for op, p in items if "/session-env/" not in p + "/" and not WORK_ENV_RE.search(p + "/")]
     if not items:
         return
     actor = data.get("agent_id")
@@ -406,8 +416,11 @@ def cmd_record(raw, sess=None, ts=None):
 # ───────────────────────── snapshot ─────────────────────────
 
 def untracked_list(root):
-    r = subprocess.run(["git", "-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=normal"],
-                       capture_output=True, timeout=GIT_STATUS_TIMEOUT)
+    # [D-93] 선택 잠금 끔(index.lock 미생성) + 시간 초과는 SIGTERM 먼저, 2초 뒤 SIGKILL(바깥 timeout 은 예비)
+    r = subprocess.run(["timeout", "-k", "2", str(GIT_STATUS_TIMEOUT),
+                        "git", "-C", root, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+                       capture_output=True, timeout=GIT_STATUS_TIMEOUT + 5,
+                       env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
     if r.returncode != 0:
         raise RuntimeError("git status 실패")
     toks = r.stdout.decode("utf-8", "surrogateescape").split("\0")

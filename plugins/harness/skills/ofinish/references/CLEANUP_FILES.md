@@ -16,6 +16,7 @@
   - 자기 세션 logs/prev_cycle/: 최신 3개만 남긴다. logs/ 일반 파일은 남긴다.
   - 자기 세션 work/: 승격 뒤 4-0a 가 통째로 지운다(승격 대상인데 INDEX 에 없는 파일이 있으면 남긴다). 4-1 의 work/ 삭제는 놓친 경우의 중복 안전망이다.
   - 자기 세션 루트의 중괄호 리터럴 빈 폴더(예 `{logs,evidence,plans,work}`, dash 중괄호 미확장 잔재)는 진행 중에도 4-0a 가 지운다.
+  - 자기 세션 work/ 용량(budget): `harness_cleanup.py --scope budget --uuid ${UUID} --apply --fail-open` 이 work/ 직속 항목별로 재서 2GiB 경고·8GiB 상한을 `logs/work_budget.json` 에 남긴다. 진행 중이면 지우지 않고 경고만 한다(주기·팀원 완료 때 별도 기동, 사이클 끝은 4-0a 가 처리).
   - 저장소 untracked __pycache__·.claude/tmp_*: 4-0c 가 지운다(추적 파일·hooks/lib·backup 은 제외).
   - 자기 세션이 진행 중(state 가 PLAN·DEV·TEST·DONE 이거나 status 에 ROOF)이면 승격만 하고 삭제는 0건이다(중괄호 빈 폴더 제외).
   - 시험 산출물: 4-0a 가 test_artifacts.py sweep 을 자동 호출해 세션 전용 임시 루트·등록 경로·자기 worktree 1회성 패턴을 지운다. 증거·plan/·test_root 는 보존하고 공유 TEMP 의 미등록 항목은 보고만 한다.
@@ -23,55 +24,30 @@
     사용자가 dry-run 을 확인하고 승인한 뒤 생긴 표식 파일이 있을 때만 수행하며, 표식이 없으면 no-op 이다.
   → 과거 계획·교훈은 세션 디렉터리 대신 <프로젝트>/.claude/archive/INDEX.jsonl 을 Grep 해 참조한다.
 명령: |
-  # ── Step 4-0a: 승격 + 자기 세션 정리 + 시험 산출물 sweep (fail-open, 실행 예산 25초) ──
-  # harness_cleanup.py --scope self 는 끝에서 test_artifacts.py sweep 을 자동 호출한다(최소 8초 보장, 실패는 fail-open). 별도 명령이 필요 없다. 자기 세션이 진행 중이면 삭제가 0건이라 sweep 도 호출하지 않는다.
+  # ofinish 는 아래 단계를 `--scope finish` 1회로 묶어 실행한다(하위 프로세스·fail-open, 전체 예산 85초).
   # <프로젝트 루트> 는 메인이 git -C <cwd> rev-parse --show-toplevel 로 얻고, 실패하면 cwd 를 쓴다. ${UUID} 는 실제 값으로 치환한다.
-  mcp__oio__bash_exec(command='python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py --scope self --uuid ${UUID} --project "<프로젝트 루트>" --promote --apply --budget 25 --fail-open', timeout_ms=45000)
-  # ── Step 4-0b: 죽은 세션 자동 회수 (승인 표식 없으면 auto_disabled 로 no-op, 실행 예산 20초) ──
-  mcp__oio__bash_exec(command='python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py --scope sessions --uuid ${UUID} --apply --auto --budget 20 --max-dirs 300 --fail-open', timeout_ms=40000)
-  # ── Step 4-0c: 저장소 untracked __pycache__·.claude/tmp_* 정리 (fail-open, 실행 예산 10초) ──
-  mcp__oio__bash_exec(command='python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py --scope repo --project "<프로젝트 루트>" --apply --budget 10 --fail-open', timeout_ms=30000)
-  # ── Step 4-0d: 이번 사이클 군더더기 gc 적용 (odone_cleanup 9번 dry-run 과 같은 판정 재실행, fail-open, 실행 예산 20초) ──
-  # 장부(file_ledger)·사이클 시작 스냅샷 기준으로 이번 사이클이 새로 만든 미추적 파일만 다룬다. 재생성물은 삭제, 판 사본·임시·로그는 세션 gc_quarantine/<ts>/ 로 격리 이동(기본 7일 뒤 4-0a 가 지움), 빌드 산출물·미분류·심볼릭 링크·크기 초과(--max-item-mb 기본 20)는 보류(hold, 변경 0).
-  # state 가 FINISH·IDLE 일 때만 적용되고 진행 중(PLAN·DEV·TEST·DONE)·ROOF 면 blocked 로 변경 0 이다. 이 단계는 Step 0.5 로 FINISH 가 된 뒤이므로 적용된다.
-  # 반드시 4-0a 뒤에 둔다(4-0a 가 work/ 를 지우기 전에 승격을 끝내야 하고, gc 는 work/ 를 보지 않는다). 4-1 보다 앞에 둔다.
-  mcp__oio__bash_exec(command='python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py --scope gc --uuid ${UUID} --project "<프로젝트 루트>" --apply --budget 20 --fail-open', timeout_ms=40000)
-  # 결과 JSON: $HOME/.claude/session-env/${UUID}/logs/gc_report.json — gc.deleted·gc.quarantined·gc.held 배열(항목 path·reason·applied)과 gc.blocked. 출력 요약줄은 "GC deleted=N quarantined=N held=N".
-  # 배너 데이터(Step 5): deleted·quarantined 는 항목 applied=true 인 건수, held 는 배열 길이, 보류 상위 5개는 gc.held 앞 5개의 path·reason 이다. gc.blocked 가 비어 있지 않으면 배너에 "gc 보류: <blocked 값>" 으로 적는다.
-  # build_outputs 회수: 빌드 출력 차단 hook 이 이 세션에 기록한 새 빌드 출력 경로(세션 build_outputs.jsonl)도 gc 가 읽는다. 경로가 존재하고 저장소 안·git 미추적이며 디렉터리 ctime 이 사이클 시작 이후·시작 스냅샷에 없고 WSL 에서 사용 중이 아니면 삭제(regen_build_output)하고, 하나라도 불명이면 hold 로 남긴다. 기록 없는 빌드 산출물의 hold 규칙은 그대로이며, 오래 방치된 노화 산출물은 gc 가 아니라 pdisk 의 aged 보고·선택 삭제로만 지운다.
-  # 장부 hook(PostToolUse_file_ledger.sh)이 settings.json 에 등록되기 전에는 장부가 비어 정리 대상이 0건이다. "deleted=0 quarantined=0 held=0" 은 정상이다.
-  # 4-0a·4-0b·4-0c·4-0d 는 rc·timeout·스크립트 부재와 무관하게 아래 4-1 로 진행한다(파이프라인 차단 금지). 4-0a 가 work/ 를 승격한 뒤에 4-1 이 work/ 를 지우므로 순서를 바꾸지 않는다.
-  # ── Step 4-1: 기존 삭제 목록 ──
-  # 근거: bash rm 체인은 F-DESTROY-1 hook과 oio 위험명령 필터(security.py rm 패턴)에 차단되므로 oio 도구 사용 필수
-  source ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/session_id.sh
-  resolve_uuid ""
-  # 파이프라인 상태/플래그 파일만 삭제 (logs/, plans/ 보존)
-  # 아래는 mcp__oio__file_delete(path=...) 개별 호출로 수행. 부재 파일은 오류를 반환하므로 부재 시 오류 무시.
-  mcp__oio__file_delete(path="$HOME/.claude/session-env/${UUID}/skill_direct")
-  mcp__oio__file_delete(path="$HOME/.claude/session-env/${UUID}/otest_done")
-  mcp__oio__file_delete(path="$HOME/.claude/session-env/${UUID}/ui_test_done")
-  mcp__oio__file_delete(path="$HOME/.claude/session-env/${UUID}/reroute_count")
-  mcp__oio__file_delete(path="$HOME/.claude/session-env/${UUID}/classification")
-  # team_name은 oroof_active 부재 시에만 삭제: 먼저 mcp__oio__file_info(path="$HOME/.claude/session-env/${UUID}/oroof_active")와 oroof_active.json 의 존재를 확인한 뒤,
-  # 모두 존재하지 않으면(oroof 미진행) mcp__oio__file_delete(path="$HOME/.claude/session-env/${UUID}/team_name") 호출. 하나라도 존재하면(oroof 진행 중) 보존.
-  # state 파일은 삭제 금지 — ofinish Step 8이 FINISH→IDLE 전이 검증에 사용
-  mcp__oio__file_delete(path="$HOME/.claude/session-env/${UUID}/session_full")
-  # conv_id는 보존 (SessionStart_compact.sh 복원 시 필요 — 삭제 금지)
-  # ntfy_payload.json은 Step 8(ntfy 발송) 완료 후 삭제 (Step 8 내부에서 삭제 수행)
-  mcp__oio__file_delete(path="$HOME/.claude/session-env/${UUID}/agent_stats.json")
-  mcp__oio__file_delete(path="$HOME/.claude/session-env/${UUID}/checkpoint.jsonl")
-  mcp__oio__file_delete(path="$HOME/.claude/session-env/${UUID}/.phase_batches.written")  # F9 1회 쓰기 표식 — 남으면 다음 사이클 phase_batches.json 쓰기가 막힌다(L-599). 누락돼도 다음 진입 때 PreToolUse_pipeline_entry_reset.sh 가 logs/prev_cycle/ 로 보관 이동한다
-  mcp__oio__dir_delete(path="$HOME/.claude/session-env/${UUID}/agents", recursive=true)
-  mcp__oio__dir_delete(path="$HOME/.claude/session-env/${UUID}/evidence", recursive=true)
-  mcp__oio__dir_delete(path="$HOME/.claude/session-env/${UUID}/panes", recursive=true)
-  mcp__oio__dir_delete(path="$HOME/.claude/session-env/${UUID}/compact", recursive=true)
-  mcp__oio__dir_delete(path="$HOME/.claude/session-env/${UUID}/work", recursive=true)
-  # agent_keep/ 는 oroof_active(.json) 부재 시에만 삭제(이전 사이클 keep 사유가 같은 이름 새 팀원에게 붙는 오경고 방지 — teammate_idle_guard 는 keep 을 이름과 mtime 120분으로만 보고 joinedAt 은 보지 않는다). 먼저 mcp__oio__file_info(path="$HOME/.claude/session-env/${UUID}/oroof_active")와 oroof_active.json 으로 존재 확인 후, 모두 존재하지 않으면(oroof 미진행) 아래를 호출하고 하나라도 존재하면(oroof 진행 중) 보존한다. 부재 오류는 무시한다.
-  mcp__oio__dir_delete(path="$HOME/.claude/session-env/${UUID}/agent_keep", recursive=true)
-  # 팀별 개별 파일 (UUID 디렉토리 외부)
-  # 보존: $HOME/.claude/session-env/${UUID}/logs/ (prev_cycle 은 최신 3개만), $HOME/.claude/session-env/${UUID}/plans/ (승격 뒤 7일 초과분만 4-0a 가 정리)
-  # $HOME/.claude/session-env/ 루트 전역 잔여물 (hook_debug.log, agent_hook_input_*.json, L-277):
-  # oio file_delete는 session-env 직속(비-UUID) 경로를 INVALID_UUID로 거부함(실측 확인) → 삭제 불가. 무해하므로 방치.
+  mcp__oio__bash_exec(command='python3 -B ${HARNESS_HOME:-$HOME/.harness}/current/scripts/harness_cleanup.py --scope finish --uuid ${UUID} --project "<프로젝트 루트>" --apply --fail-open --budget 85', timeout_ms=100000)
+  # 재개: logs/finish_report.json 에 skipped:deadline 이거나 timed_out:true 인 단계가 있으면 그 단계만 1회 더 실행한다.
+  #   예) ... --scope finish --uuid ${UUID} --project "<프로젝트 루트>" --apply --fail-open --stages gc,ledger
+  # 결과: logs/finish_report.json (stages 별 rc·elapsed_sec·timed_out·skipped·note + banner). stdout 마지막 줄 `FINISH stages=8 ok=N fail=N skipped=N elapsed=Xs report=<경로>`.
+  # 단계 순서(고정): stage_tmp → budget → self → sessions → repo → gc → flags → ledger. 판정은 아래 각 항목의 기존 단계와 같다.
+  #   stage_tmp : stage_tmp.py list --json --out logs/stage_tmp_report.json (work 를 지우기 전 임시 폴더 현황)
+  #   budget    : --scope budget --uuid ${UUID} --apply --fail-open → logs/work_budget.json (실행 예산 20초)
+  #   self      : 승격 + 자기 세션 정리 + 시험 산출물 sweep (--promote --apply --budget 25). 끝에서 test_artifacts.py sweep 을 자동 호출한다. 자기 세션이 진행 중이면 삭제 0건.
+  #   sessions  : 죽은 세션 자동 회수(승인 표식 없으면 auto_disabled no-op, --days 30 --auto --budget 20 --max-dirs 300)
+  #   repo      : 저장소 untracked __pycache__·.claude/tmp_* 정리 (--budget 10)
+  #   gc        : 이번 사이클 군더더기 gc (--budget 20). 장부·시작 스냅샷 기준으로 이번 사이클이 새로 만든 미추적 파일만 다룬다. 재생성물은 삭제, 판 사본·임시·로그는 세션 gc_quarantine/<ts>/ 로 격리(기본 7일 뒤 self 가 지움), 빌드 산출물·미분류·심볼릭 링크·크기 초과(--max-item-mb 기본 20)는 보류(hold, 변경 0). state 가 FINISH·IDLE 일 때만 적용되고 진행 중이면 blocked.
+  #               build_outputs 회수: 빌드 출력 차단 hook 이 세션 build_outputs.jsonl 에 남긴 새 빌드 출력 경로도 읽는다. 저장소 안·git 미추적·ctime 이 사이클 시작 이후·시작 스냅샷에 없고 WSL 사용 중이 아니면 삭제, 하나라도 불명이면 hold.
+  #               결과 logs/gc_report.json — gc.deleted·gc.quarantined·gc.held(path·reason·applied)·gc.blocked. 장부 hook 미등록이면 0/0/0 이 정상.
+  #   flags     : 기존 4-1 목록을 파이썬으로 지운다(개별 file_delete·dir_delete 호출 불필요). state 첫 토큰이 FINISH 가 아니면 skipped(not_finish). 부재는 정상.
+  #               삭제 대상 파일: skill_direct·otest_done·ui_test_done·reroute_count·classification·session_full·agent_stats.json·checkpoint.jsonl·.phase_batches.written(F9 1회 쓰기 표식 — 남으면 다음 사이클 phase_batches.json 쓰기가 막힌다, L-599)
+  #               삭제 대상 폴더: agents·evidence·panes·compact·work
+  #               조건부: team_name 과 agent_keep/ 은 oroof_active·oroof_active.json 이 모두 없을 때만 지운다(agent_keep/oqa-* 는 보존). conv_id·state·ntfy_payload.json·logs/·plans/ 는 보존·삭제 금지.
+  #               ROOF 중에는 evidence/ 를 통째로 보존한다(D-41, ROOF 판정은 status 토큰 또는 oroof_active·oroof_active.json). oroof·oto Phase 2 가 ofinish 뒤에 evidence/ 판정 증거를 읽기 때문이다. ROOF 가 아니면 종전대로 지우되 .harness_keep 표식 폴더는 남긴다.
+  #   ledger    : file_ledger_report.py --json --scan --out logs/ledger_report.json
+  # finish 의 순서는 승격(self)이 work/ 를 지우기(flags) 전에 끝나도록 고정돼 있다. 어떤 단계가 실패해도 다음 단계는 계속 진행한다(파이프라인 차단 금지).
+  # 옵션 단계(--stages 로 명시할 때만): preidle(state=FINISH — Step 8 pre_cleanup 의 파일 정리, TASKSTOP_PENDING 재출력), postidle(state=IDLE — ofinish_recurse_count·docs_gate_tier 삭제).
+  # $HOME/.claude/session-env/ 루트 전역 잔여물 (hook_debug.log, agent_hook_input_*.json, L-277): oio file_delete 는 session-env 직속(비-UUID) 경로를 INVALID_UUID 로 거부함(실측) → 삭제 불가. 무해하므로 방치.
 ```
 
 ## 중단 시 ntfy 즉시 발송 (예외)

@@ -40,6 +40,8 @@ fi
 
 # L5 [WT_INJECT]: 호출 세션(입력 .session_id)의 worktree 가 있으면 작업 폴더 안내 1줄. 입력 cwd 가 linked worktree 면 그 루트,
 #   아니면 session-env/<sid>/worktrees.json 기록(wt_lib.session_worktree). 없거나 wt_lib·python3 부재/실패면 L5 생략(기존 동작 그대로).
+# [WT-EXPLICIT 2026-11-22] 프롬프트에 줄 맨 앞 `작업 폴더: /절대경로` 가 이미 있으면 L5 를 주입하지 않는다(지시문 명시 우선).
+#   근거: 호출 세션 cwd 의 worktree 와 지시문이 가리킨 저장소가 달라도 같은 이름 worktree(AI-3)가 주입돼 엉뚱한 저장소를 가리킨 사례. 상대경로는 종전 주입.
 WMARKER='[WT_INJECT]'
 L5=''
 SIDIN=$(printf '%s' "$INPUT" | jq -r 'select(type == "object" and .tool_name == "Agent") | .session_id // empty | select(type == "string")' 2>/dev/null) || SIDIN=''
@@ -63,7 +65,7 @@ OUT=$(printf '%s' "$INPUT" | jq -c --arg m "$MARKER" --arg im "$IMARKER" --arg w
   | select(($ti.prompt | type) == "string" and $ti.prompt != "")
   | (($ti.prompt | contains($m)) | not) as $need3
   | ($l4 != "" and (($ti.prompt | contains($im)) | not)) as $need4
-  | ($l5 != "" and (($ti.prompt | contains($wm)) | not)) as $need5
+  | ($l5 != "" and (($ti.prompt | contains($wm)) | not) and (($ti.prompt | test("(^|\n)[ \t]*작업 폴더:[ \t]*/")) | not)) as $need5
   | select($need3 or $need4 or $need5)
   | ($ti.prompt | split("\n")) as $ls
   | select(($ls | length) >= 2)

@@ -15,7 +15,7 @@
 감사 상한: --max-files(기본 2000), --max-seconds(기본 60). rc=3 이면 상한을 올려 다시 돌린다.
 
 경로 우선순위:
-    <루트>/.claude/docs_gate.json 의 canon.{plan_root,test_root,tools_root}
+    <루트>/.harness/docs_gate.json(없으면 .claude/docs_gate.json) 의 canon.{plan_root,test_root,tools_root}
     > plan/index.json 의 assets.{test_root,tools_root} > 기본값(plan, test, 없음).
     test_root 의 README.md 가 없으면 시험 색인 감사를 생략한다.
     tools_root 가 지정되지 않으면 <루트>/tools/README.md 가 실재할 때만 감사한다.
@@ -70,6 +70,8 @@ import time
 자리표시_값 = re.compile(r"^(?:\*+|x+|<.*|\{.*|\$.*|%.*|\.\.\.|none|null|changeme|example|placeholder|값|비밀번호)$", re.I)
 IPV4_패턴 = re.compile(r"(?<![\d.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])")
 IP_제외 = {"127.0.0.1", "0.0.0.0"}
+# 숫자 바로 앞의 버전 표기(v·ver·version·버전)는 주소가 아니라 4자리 버전이다. 한계 — v10.x.y.z 꼴(v 뒤 사설 주소) 실제 주소는 놓치고, 접두어 없는 4자리 버전은 계속 경고한다.
+버전_접두 = re.compile(r"(?i)(?:(?<![A-Za-z])(?:v|ver|version)|버전)[.:]?\s*$")
 
 
 class 감사결과:
@@ -96,8 +98,10 @@ def 텍스트_읽기(경로):
 
 
 def canon_설정(루트):
-    """<루트>/.claude/docs_gate.json 의 canon 블록(없으면 빈 dict)."""
-    경로 = os.path.join(루트, ".claude", "docs_gate.json")
+    """<루트>/.harness/docs_gate.json(새 위치, BP) → 없으면 <루트>/.claude/docs_gate.json 의 canon 블록(없으면 빈 dict)."""
+    경로 = os.path.join(루트, ".harness", "docs_gate.json")  # [BP 2026-11-26] 새 위치 우선
+    if not os.path.isfile(경로):
+        경로 = os.path.join(루트, ".claude", "docs_gate.json")  # 옛 위치 폴백(이중 읽기)
     try:
         값 = json_읽기(경로).get("canon", {})
         return 값 if isinstance(값, dict) else {}
@@ -218,6 +222,8 @@ def 자격증명_검사(경로, 표시, 결과, 엄격=True):
         for ip in IPV4_패턴.finditer(줄):
             주소 = ip.group(0)
             if 주소 in IP_제외 or any(int(o) > 255 for o in ip.groups()):
+                continue
+            if 버전_접두.search(줄[:ip.start()]):
                 continue
             결과.경고추가("IPV4", 위치, f"IP 주소 {주소} — 서버값은 INFRA.md 참조로만 적는다")
 

@@ -19,7 +19,9 @@ SESSION_ID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null || echo ""
 #   (L-C158-D 위반 재발방지 — odev는 코드 수정만, 기동은 obuild/otest_run(state=TEST) 전용)
 #   우회 5경로 판정표는 handoff_dev_to_test_odev1.md 참조.
 # ═════════════════════════════════════════════════════════════════════════
-if [[ ! -f "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_MARS_START_GUARD" ]] && ! echo "$COMMAND" | grep -q "dotnet build"; then
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_MARS_START_GUARD home 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_MARS_START_GUARD"
+if [[ ! -f "$_HP_SW1" ]] && ! echo "$COMMAND" | grep -q "dotnet build"; then
   _MARS_START_HIT=0
   if echo "$COMMAND" | grep -qiE '(^|[^A-Za-z])start[[:space:]]+.*[Mm][Aa][Rr][Ss]\.[Ee][Xx][Ee]'; then
     _MARS_START_HIT=1

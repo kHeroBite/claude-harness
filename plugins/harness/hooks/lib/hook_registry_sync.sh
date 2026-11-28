@@ -35,7 +35,12 @@ hook_registry_sync() {
     echo "🔧 [hook 등록 자동 동기화] 정본(AI) 대비 파생본 드리프트를 반영했습니다."
     echo "$out" | sed 's/^/    /'
     echo "    ⚠️ 활성 세션은 옛 hook 캐시를 들고 있을 수 있습니다 — 자연 종료 후 재시작 권장(강제 재시작 금지)."
-    echo "    변경 사유를 .claude/settings_changelog.md 에 기록하세요."
+    # [BP 2026-11-26] 변경 기록 파일 이중 읽기 — 새 위치 .harness/settings_changelog.md 우선, 없으면 옛 위치
+    #   정본 저장소 루트는 위 canon(<루트>/.claude/settings.json)에서 얻는다(루트 경로 리터럴을 한 곳에만 둔다)
+    local changelog=".claude/settings_changelog.md"
+    local canon_root="${canon%/.claude/settings.json}"
+    [[ -f "${canon_root}/.harness/settings_changelog.md" ]] && changelog=".harness/settings_changelog.md"
+    echo "    변경 사유를 ${changelog} 에 기록하세요."
   elif [[ $rc -ne 0 ]]; then
     echo "⚠️ [hook 등록 동기화 실패] 수동 확인 필요: python3 $HOOK_REGISTRY_SYNC_PY --check"
     echo "$out" | sed 's/^/    /'

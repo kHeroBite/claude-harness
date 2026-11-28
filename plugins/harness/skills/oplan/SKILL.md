@@ -213,6 +213,7 @@ Phase_D_o4_o5_분류_확장:
 ## 외부 검색 적극 활용 (oplan 필수 원칙)
 
 > **신뢰성 우선**: 불확실한 정보를 추정으로 채우는 것보다 검색으로 확인하는 것이 항상 낫다.
+> **웹 읽기 대체 경로**: web-fetch 가 실패하거나 본문이 200자 미만이면 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/web_read_fallback.py" <URL>` 로 헤드리스 브라우저 렌더 본문을 읽는다. 로그인·개인정보 입력은 하지 않으며 브라우저가 없으면 안내만 출력하고 rc≠0 이다. rc=4(로그인·개인정보 폼 감지)면 재시도·우회하지 말고 사용자 확인 사항으로 남긴다.
 
 ```yaml
 외부검색_의무_트리거 (하나라도 해당 시 WebSearch/WebFetch 실행 필수):
@@ -479,6 +480,11 @@ tier별_depth_전환:
 임시 파일(조사용 스크립트·결과·임시 로그)은 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" ensure plan --uuid ${UUID}` 가 돌려준 `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env/${UUID}/work/tmp/plan` 에만 둔다.
 저장소·프로젝트 루트·`/mnt/c` 에 만들지 않는다. 재사용할 자산만 정본 영역으로 승격한다.
 사이클 끝 ofinish 4-0a 가 `work/` 를 지우므로 별도 정리는 필요 없다. 이 안내는 문서 규칙이며 물리 강제는 없다.
+
+팀원으로 spawn 된 oplan 은 자기 전용 임시 폴더를 쓴다. `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" ensure plan --uuid ${UUID} --agent <자기 에이전트명>` 가 돌려준 `work/tmp/plan/<자기 에이전트명>/` 한 곳에만 임시 파일을 둔다.
+- `work/` 직속에 임의 이름의 폴더·파일을 만들지 않는다. `work/` 직속은 `{에이전트명}_result.json`·`{에이전트명}_handoff.md`·`respawn/`·규칙 문서처럼 정해진 보존물만 허용한다.
+- 결과·인계처럼 보존해야 하는 파일은 위 정해진 보존 경로에만 쓴다. 임시 폴더에 두면 정리 대상이 된다.
+- 작업을 마칠 때(완료 통보 직전) 자기 임시 폴더를 비운다. `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" clean plan --uuid ${UUID} --agent <자기 에이전트명>` 를 쓴다. 다른 팀원·다른 세션의 임시 폴더는 읽지도 지우지도 않는다.
 
 ## 출력물 규격 (메인 입력)
 

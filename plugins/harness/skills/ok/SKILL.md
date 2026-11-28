@@ -839,6 +839,7 @@ tier별_추가_필수:
 ```yaml
 팀에이전트_spawn_절대_원칙 (절대 규칙):
   모든 에이전트는 반드시 팀에이전트로 spawn해야 한다. 서브에이전트(team_name 없이 Agent 호출) 절대 금지.
+  보강: IDLE·DONE·FINISH 에서도 메인의 일반 서브에이전트(name 없음)는 F-IDLE-SPAWN·F-DONE-SUB hook 이 차단한다(mcp-*·web-fetch 제외).
   이유: 서브에이전트는 tmux pane을 생성하지 않음 → pane 추적 불가 → SendMessage 라우팅 불가 → 파이프라인 제어 불가
   적용: o1~o5 전 tier, 전 단계 (oplan/odev/otest/odone/ofinish) 예외 없음
   위반_형태:

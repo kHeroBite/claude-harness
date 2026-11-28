@@ -558,6 +558,16 @@
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_build_output_guard.sh"
           }
         ]
+      },
+      {
+        "matcher": "Agent|Bash|mcp__oio__bash_exec",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 2.5 open ${CLAUDE_PLUGIN_ROOT}/hooks/PreToolUse_work_disk_guard.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -850,7 +860,7 @@
         ]
       },
       {
-        "matcher": "mcp__oio__file_write|mcp__oio__file_edit|mcp__oio__file_copy|mcp__oio__file_move|mcp__oio__file_rename|mcp__oio__file_delete|mcp__oio__dir_create|mcp__oio__dir_delete|mcp__oio__dir_move|mcp__oio__dir_rename|Write|Edit|MultiEdit",
+        "matcher": "mcp__oio__file_write|mcp__oio__file_edit|mcp__oio__file_copy|mcp__oio__file_move|mcp__oio__file_rename|mcp__oio__file_delete|mcp__oio__dir_create|mcp__oio__dir_delete|mcp__oio__dir_move|mcp__oio__dir_rename|Write|Edit|MultiEdit|mcp__oio__bash_exec|Bash",
         "hooks": [
           {
             "type": "command",
@@ -922,6 +932,16 @@
         ]
       },
       {
+        "matcher": "^(startup|resume|clear|compact|fork)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash '${CLAUDE_PLUGIN_ROOT}/hooks/herdr-agent-state.sh' session",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "",
         "hooks": [
           {
@@ -939,6 +959,12 @@
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/lib/time_budget.sh 3.75 open ${CLAUDE_PLUGIN_ROOT}/hooks/SubagentStop_report_guard.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/SubagentStop_upkeep_kick.sh",
+            "timeout": 5,
+            "async": true
           }
         ]
       }

@@ -32,11 +32,28 @@ if [[ -z "$CLAUDE_PID" ]]; then
     exit 0
 fi
 
+# [C5 D-27] oio 서버 판정 — 옛 경로(oio-mcp-server/server.py)·판 트리(mcp-servers/oio/server.py)·oio-rs 래퍼(run.sh)·
+#  oio-rs 바이너리. 앞쪽 인자 원소의 경로 끝으로만 본다. 같은 함수가 SessionStart.sh 에 있다.
+_is_oio_server_pid() {  # $1=pid → 0 이면 oio 서버
+    local _i=0 _a
+    [ -r "/proc/$1/cmdline" ] || return 1
+    while IFS= read -r -d '' _a; do
+      case "$_a" in
+        *oio-mcp-server/server.py|*/mcp-servers/oio/server.py|*/mcp-servers/oio-rs/run.sh) return 0 ;;
+      esac
+      if [ "$_i" -eq 0 ]; then
+        case "$_a" in oio-rs|*/oio-rs) return 0 ;; esac
+      fi
+      _i=$((_i + 1))
+      [ "$_i" -ge 4 ] && break
+    done 2>/dev/null < "/proc/$1/cmdline"
+    return 1
+}
+
 # CLAUDE_PID의 직계 자식 중 oio만 찾아 SIGTERM
 KILLED=0
 for CHILD in $(pgrep -P "$CLAUDE_PID" 2>/dev/null); do
-    CHILD_CMD=$(cat /proc/"$CHILD"/cmdline 2>/dev/null | tr '\0' ' ')
-    if [[ "$CHILD_CMD" =~ oio-mcp-server/server\.py ]]; then
+    if _is_oio_server_pid "$CHILD"; then
         kill -TERM "$CHILD" 2>/dev/null
         echo "[const_reload] oio pid=$CHILD SIGTERM 발송 — /mcp 재연결 필요" >&2
         KILLED=$((KILLED + 1))

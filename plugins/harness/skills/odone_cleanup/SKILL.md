@@ -102,6 +102,8 @@ fail-open: 스크립트 부재·rc≠0·timeout 은 기록만 하고 다음 단�
 ```yaml
 규칙: 정리 중 필요한 임시 파일(스크립트·결과·임시 로그)은 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/stage_tmp.py" ensure done --uuid ${UUID}` 가 돌려준 `work/tmp/done` 에만 둔다. 저장소·프로젝트 루트·`/mnt/c` 에 만들지 않는다.
   - 재사용할 시험 자산만 test_root 로 승격한다.
+  - 팀원이 쓰는 임시 파일은 `ensure done --uuid ${UUID} --agent <팀원명>` 이 돌려준 `work/tmp/done/<팀원명>` 한 곳에 둔다. 결과·인계·규칙 같은 보존 파일(`work/*_result.json`·`*_handoff.md`·`respawn/`·`*rules*.md`)은 임시 폴더로 옮기지 않는다.
+  - 임시 파일은 쓰고 나면 만든 쪽이 바로 지운다. 한 번 만든 이름 그대로 덮어쓰며, 시각·회차를 붙인 새 이름을 매번 만들지 않는다.
   - `stage_tmp.py clean done` 은 쓰지 않아도 된다. 사이클 끝 ofinish 4-0a 가 `work/` 를 통째 정리한다.
   - 저장소 안에서 임시 파일을 발견하면 위 9번 gc dry-run 결과와 함께 보고한다(삭제하지 않는다).
 ```

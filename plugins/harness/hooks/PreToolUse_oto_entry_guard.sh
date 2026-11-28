@@ -66,7 +66,10 @@ _HOOK_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _HOOK_DIR="${HARNESS_H
 [ -r "${_HOOK_DIR}/lib/session_id.sh" ] || _HOOK_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 
 # ── 0. 비상 스위치 (양쪽 위치 검사 — 한쪽만 보면 스위치가 안 먹는다) ───────
-for _sw in "${_HOOK_DIR}/DISABLE_OTO_GUARD" "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_OTO_GUARD"; do
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_OTO_GUARD "self:${_HOOK_DIR}" 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${_HOOK_DIR}/DISABLE_OTO_GUARD"
+_HP_SW2=; hp_switch_file -v _HP_SW2 DISABLE_OTO_GUARD home 2>/dev/null && [ -n "$_HP_SW2" ] || _HP_SW2="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_OTO_GUARD"
+for _sw in "$_HP_SW1" "$_HP_SW2"; do
   [ -f "$_sw" ] && exit 0
 done
 
@@ -175,7 +178,7 @@ if [ "$_SAME_BASE" -eq 0 ]; then
 
 근본 원인: oio 서버의 file_write/file_edit 가 session-env 를 미러링하지 않던 결함
 (사이클41에서 session_mirror.py 로 수정됨 — 서버 재시작 후 신규 쓰기부터 적용).
-비상 시: touch ${_HOOK_DIR}/DISABLE_OTO_GUARD" "F-OTO-0a 경로 갈림 [${_MIS}]"
+비상 시: touch ${_HP_SW1}" "F-OTO-0a 경로 갈림 [${_MIS}]"
   fi
 fi
 
@@ -208,7 +211,7 @@ status 에 ROOF 토큰이 없고, oroof_active 파일도 없습니다(양쪽 bas
   (2) bash -c 'source \"\${HARNESS_HOME:-\$HOME/.harness}/current/hooks/lib/state_machine.sh\"; status_add \"${_CCD_DIR}/status\" ROOF'
       ★bash -c 래핑 필수★ — bash_exec 셸은 dash 라 source 가 rc=127 로 죽습니다.
 
-비상 시: touch ${_HOOK_DIR}/DISABLE_OTO_GUARD" "F-OTO-0b ROOF 게이트 부재"
+비상 시: touch ${_HP_SW1}" "F-OTO-0b ROOF 게이트 부재"
 fi
 
 _log "PASS uuid=${UUID} 경로정합+ROOF 생존"

@@ -6,8 +6,14 @@ try/finally 자동 해제.
 Codex CR-1: 기존 2단계(os.mkdir + _write_lock_file) race window 제거.
            단일 파일 원자 생성(O_CREAT|O_EXCL)으로 획득+publish 통합.
 Codex H6 : pid_starttime + boot_id 핑거프린트 추가 (pid 재사용/재부팅 방지).
+B12(C5): flock 층을 더한 이중 잠금. <잠금 폴더>/<hash16>.flock 에 LOCK_EX 를 먼저 잡고(flock → O_EXCL),
+         해제는 역순이다. Rust 판(oio-rs lock_file.rs)과 경로·순서·회수 규칙이 같다.
+         .flock 회수 정책: 쥔 채로 unlink 한 뒤 풀고, 획득자는 잠근 뒤 경로를 다시 확인해(inode 대조)
+         다르면 닫고 다시 연다. 잡은 직후 mtime 을 갱신해 /tmp 정리기(나이 기준)가 쥔 파일을 지우지 않게 한다.
+         백엔드: OIO_LOCK_BACKEND=legacy(O_EXCL 만, 롤백용)|dual(기본)|flock(flock 만 — 전 세션 전환 뒤).
 """
 import os
+import fcntl
 import time
 import atexit
 import uuid
@@ -59,6 +65,108 @@ def _lock_file_path(file_path: str) -> str:
     """단일 authoritative lock 파일 경로 (Codex CR-1: lockdir 제거)."""
     _ensure_lock_base()
     return os.path.join(_LOCK_BASE_DIR, f"{_path_hash(file_path)}.lock")
+
+
+# ══════════════════════════════════════════════════════════════════
+#  B12 flock 층 (Rust 판 lock_file.rs 와 같은 경로·순서·회수 규칙)
+# ══════════════════════════════════════════════════════════════════
+
+def _backend() -> str:
+    """OIO_LOCK_BACKEND 판독 — legacy|flock 외의 값은 dual(기본)."""
+    v = os.getenv("OIO_LOCK_BACKEND", "")
+    return v if v in ("legacy", "flock") else "dual"
+
+
+def _uses_excl(backend: str) -> bool:
+    return backend != "flock"
+
+
+def _uses_flock(backend: str) -> bool:
+    return backend != "legacy"
+
+
+# 보유 중인 flock fd (키: .flock 파일 경로). fd 를 닫으면 커널이 잠금을 푼다.
+_held_flocks: dict = {}
+
+
+def _flock_file_path(file_path: str) -> str:
+    """flock 층 파일 경로 — <잠금 폴더>/<hash16>.flock (.lock 과 같은 폴더·같은 해시)."""
+    _ensure_lock_base()
+    return os.path.join(_LOCK_BASE_DIR, f"{_path_hash(file_path)}.flock")
+
+
+def _same_inode(fd: int, fpath: str) -> bool:
+    """열린 fd 와 경로가 같은 inode 인가 (회수·정리기로 경로가 바뀌었는지 재검사)."""
+    try:
+        sp = os.stat(fpath)
+    except OSError:
+        return False
+    sf = os.fstat(fd)
+    return (sp.st_dev, sp.st_ino) == (sf.st_dev, sf.st_ino)
+
+
+def _flock_acquire(file_path: str, deadline: float) -> bool:
+    """flock 층 획득(비차단 폴링, deadline 까지). True=획득, False=시간 초과, OSError=열기 실패.
+
+    잠근 뒤 경로를 다시 확인해 다른 inode 면(다른 보유자가 회수로 unlink 했거나 정리기가 지움)
+    닫고 다시 연다. 잡은 직후 mtime 을 갱신한다(나이 기준 /tmp 정리기 대비).
+    """
+    fpath = _flock_file_path(file_path)
+    while True:
+        fd = os.open(fpath, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        locked = False
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except (BlockingIOError, InterruptedError):
+                    pass
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    return False
+                time.sleep(min(0.02, remaining))
+            if _same_inode(fd, fpath):
+                try:
+                    os.utime(fd)
+                except OSError:
+                    pass
+                _held_flocks[fpath] = fd
+                fd = None  # 소유권 이전 — finally 에서 닫지 않는다
+                return True
+            logging.debug("[oio] flock 경로 재검사 불일치 — 다시 연다: %s", fpath)
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)  # 닫으면 잠금도 풀린다
+                except OSError:
+                    pass
+        if time.time() >= deadline:
+            return False
+
+
+def _flock_release(file_path: str):
+    """flock 층 해제 — 쥔 채로 .flock 을 unlink(경로가 아직 내 inode 일 때만)한 뒤 푼다."""
+    fpath = os.path.join(_LOCK_BASE_DIR, f"{_path_hash(file_path)}.flock")
+    fd = _held_flocks.pop(fpath, None)
+    if fd is None:
+        return
+    try:
+        if _same_inode(fd, fpath):
+            try:
+                os.unlink(fpath)
+            except OSError:
+                pass
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -256,11 +364,33 @@ def acquire(file_path: str, max_wait_seconds: int | None = None):
         max_wait_seconds = _MAX_WAIT
     lock_file = _lock_file_path(file_path)
     deadline = time.time() + max_wait_seconds
+    backend = _backend()
+
+    # B12: flock → O_EXCL 순서(Rust 판과 같다)
+    if _uses_flock(backend):
+        try:
+            got = _flock_acquire(file_path, deadline)
+        except OSError as e:
+            fl = _flock_file_path(file_path)
+            return {
+                "success": False,
+                "error": "LOCK_CREATE_FAILED",
+                "message": f"Lock 파일 생성 불가: {fl}",
+                "path": file_path,
+                "details": {"os_error": str(e), "errno": e.errno},
+                "suggestion": "파일 경로와 권한을 확인하세요",
+            }
+        if not got:
+            return _locked_error(file_path, lock_file)
+    if not _uses_excl(backend):
+        _active_locks.add(file_path)
+        return None
 
     while True:
         try:
             created = _atomic_create_and_write(lock_file)
         except OSError as e:
+            _flock_release(file_path)
             # 권한/경로 문제 — 에러 반환 (삼키지 않음)
             return {
                 "success": False,
@@ -292,12 +422,14 @@ def acquire(file_path: str, max_wait_seconds: int | None = None):
             # 쓰기 진행 중 추정 — grace 내 짧은 대기 후 재시도
             remaining = deadline - time.time()
             if remaining <= 0:
+                _flock_release(file_path)
                 return _locked_error(file_path, lock_file)
             time.sleep(min(0.1, remaining))  # 0.5초 고정 → 0.1초 + deadline 정밀화
             continue
 
         # alive — 정상 holder 존재
         if time.time() >= deadline:
+            _flock_release(file_path)
             return _locked_error(file_path, lock_file)
 
         time.sleep(0.3)
@@ -318,7 +450,18 @@ def _locked_error(file_path: str, lock_file: str) -> dict:
 
 
 def release(file_path: str):
-    """Lock 해제 (소유권 확인: session_id + PID + starttime 일치해야 해제)."""
+    """Lock 해제 (소유권 확인: session_id + PID + starttime 일치해야 해제). 해제 순서는 O_EXCL → flock."""
+    try:
+        if _uses_excl(_backend()):
+            _release_excl(file_path)
+        else:
+            _active_locks.discard(file_path)
+    finally:
+        _flock_release(file_path)
+
+
+def _release_excl(file_path: str):
+    """O_EXCL 층 해제 (기존 release 본문)."""
     lock_file = _lock_file_path(file_path)
     lock_info = _read_lock_file(lock_file)
     if lock_info:

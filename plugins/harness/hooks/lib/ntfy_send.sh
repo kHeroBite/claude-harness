@@ -132,6 +132,17 @@ TAG_DIR="$PD_ARG"
 PROJ_TAG=""
 [ -n "$TAG_DIR" ] && PROJ_TAG=$(basename "${TAG_DIR%/}" 2>/dev/null)
 case "$PROJ_TAG" in ""|"/"|".") PROJ_TAG="" ;; esac
+# 하위 프로젝트(저장소.하위폴더)면 창 제목·statusline 과 같은 이름(role_lib project-name)을 쓴다. 일반 프로젝트·실패·빈 값은 위 basename 그대로(fail-open).
+if [ -n "$PROJ_TAG" ] && [ -n "$TAG_DIR" ]; then
+  _PN_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/role_lib.py"
+  if [ -f "$_PN_LIB" ] && command -v python3 >/dev/null 2>&1; then
+    _PN=$(timeout 2 python3 -B "$_PN_LIB" project-name --cwd "$TAG_DIR" 2>/dev/null </dev/null | head -n 1)
+    case "$_PN" in
+      *[[:cntrl:]]*) ;;
+      ?*."$PROJ_TAG") PROJ_TAG="$_PN" ;;
+    esac
+  fi
+fi
 
 # --- 에이전트명 ---
 # /oagent 이름이 있는 세션(role 값 `롤#이름`, 창 제목·statusline 과 같은 role_lib.read_role_raw 출처)이면
@@ -155,6 +166,16 @@ fi
 JSON=$(printf '%s' "$PAYLOAD" | jq -c --arg t "$TOPIC" --arg p "$PROJ_TAG" --arg a "$AGENT_TAG" '.topic = $t
   | (if (.title // "") == "" or .title == "✅ 작업 완료" then .title = "✅" else . end)
   | (if (.message // "") == "" then .message = "작업 완료" else . end)
+  | (if has("tags") then
+       (if (.tags | type) == "string" then .tags = [.tags | split(",")[] | gsub("^\\s+|\\s+$"; "") | select(. != "")]
+        elif (.tags | type) == "array" then .
+        else del(.tags) end)
+     else . end)
+  | (if has("priority") then
+       (if (.priority | type) == "number" and (.priority | floor) == .priority and .priority >= 1 and .priority <= 5 then .
+        elif (.priority | type) == "string" and (.priority | test("^[1-5]$")) then .priority = (.priority | tonumber)
+        else del(.priority) end)
+     else . end)
   | (if $a != "" and ((.title | tostring) | contains($a) | not)
        then .title = (if $p != "" then "[" + $p + "] " else "" end) + "🎭" + $a + " "
             + ((.title | tostring) | if $p != "" and startswith("[" + $p + "] ") then .[($p | length) + 3:] else . end)

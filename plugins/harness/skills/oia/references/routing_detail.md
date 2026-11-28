@@ -93,7 +93,7 @@ mcp__oio__session_state(uuid="${UUID}", key="ointaug_done",
 
 ### 고르는 순서 (후보가 여럿일 때 — 위가 우선)
 
-1. 단순질문(direct) — 1문장 답변 가능, 코드 변경 없음, 정보 확인만이다. 예는 "이 변수명 뭐야?", "Git push 됐어?" 다.
+1. 단순질문(direct) — 에이전트 없이 메인이 도구 0~3회로 끝나는 1문장 답변이고 코드 변경 없음, 정보 확인만이다. 다파일 조사·검증·분석처럼 에이전트에 맡길 일은 direct 가 아니며 IDLE 이면 ok·o1~o5 레벨을 정해야 한다(F-IDLE-SPAWN 이 direct 뒤 Agent 호출을 막는다). 자유 문장에서 ohaiku·osonnet·oopus·oteam·odebug 후보는 엔진이 ok 로 바꾼다. 예는 "이 변수명 뭐야?", "Git push 됐어?" 다.
 2. ohaiku — 단순 탐색·요약·grep·계산이다.
 3. osonnet — 일반 질문·분석·설명이고 코드 수정이 없다.
 4. odebug — 버그·에러·비정상 동작 보고다. 6단계 진단 절차(재현→최소화→가설→측정→수정→회귀)로 즉시 들어간다.

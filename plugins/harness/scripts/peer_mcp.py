@@ -270,14 +270,33 @@ def host_eligible(sid=None, parent=None):
         return False, "judge-error"
 
 
+_GIT_CACHE = {}  # cwd → (monotonic 시각, git_info 결과). heartbeat 마다 git 을 띄우지 않게 한다(D-24)
+
+
+def _git_min_sec():
+    """PEER_GIT_MIN_SEC(기본 60초). 0 이면 캐시 끔, 잘못된 값은 기본값."""
+    try:
+        v = float(os.environ.get("PEER_GIT_MIN_SEC", "60"))
+        return v if v >= 0 else 60.0
+    except ValueError:
+        return 60.0
+
+
 def git_info(cwd):
     if os.environ.get("PEER_GIT", "1") == "0":
         return {}
+    gap = _git_min_sec()
+    hit = _GIT_CACHE.get(cwd)
+    if gap > 0 and hit and time.monotonic() - hit[0] < gap:
+        return dict(hit[1])
 
     def g(*args):
+        # 읽기 전용 조회만 한다 — 옵션 잠금 해제로 status 가 index.lock 을 잡고 색인을 다시 쓰지 않게 한다
+        # (timeout 으로 SIGKILL 되면 0바이트 index.lock 이 남던 D-24 경로를 없앤다)
         try:
-            r = subprocess.run(["git", "-C", cwd] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                               stdin=subprocess.DEVNULL, timeout=3, universal_newlines=True)
+            r = subprocess.run(["git", "--no-optional-locks", "-C", cwd] + list(args), stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=3, universal_newlines=True,
+                               env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
             return r.returncode, (r.stdout or "").strip()
         except (OSError, subprocess.SubprocessError):
             return 1, ""
@@ -287,7 +306,9 @@ def git_info(cwd):
         return {}
     _, st = g("status", "--porcelain", "--untracked-files=no")
     rc2, ahead = g("rev-list", "--count", "@{u}..HEAD")
-    return {"head": head[:40], "dirty": bool(st), "ahead": int(ahead) if rc2 == 0 and ahead.isdigit() else 0}
+    info = {"head": head[:40], "dirty": bool(st), "ahead": int(ahead) if rc2 == 0 and ahead.isdigit() else 0}
+    _GIT_CACHE[cwd] = (time.monotonic(), info)
+    return dict(info)
 
 
 def sanitize_session(s):

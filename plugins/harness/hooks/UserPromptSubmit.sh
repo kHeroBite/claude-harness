@@ -27,6 +27,11 @@
 #   - 매 실행 소요는 자기 세션 logs/ups_timing.log(전체)·logs/ups_stages.log(단계별)에 기록한다.
 # 회귀 테스트: hooks/tests/test_ups_time_budget.sh
 
+# [IDLE-SPAWN] 반복 작업 정규식은 동기 구간(_ups_require)과 본문(_ups_main)이 함께 쓴다 — 원문은 이 변수 1곳뿐이다.
+#   동기 구간은 hook 반환 전에 사용자 슬래시 표식을 정하므로 본문의 반복 작업 감지와 판정을 맞춘다. (?!\S) 때문에 ERE 가 아니라 grep -P 를 쓴다.
+_UPS_REPEAT_RX='(완성될?|없어질?|끝날|고쳐질|사라질|통과할|성공할|해결될?|없을)\s*때까지|반복(해(?!\S)|해서|해라|하라|적으로)|(계속\s*(해|실행|진행|반복))'
+_ups_is_repeat() { printf '%s\n' "$1" | grep -qP -- "$_UPS_REPEAT_RX"; }
+
 _ups_main() {
 source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/session_mirror.sh" 2>/dev/null
 declare -F _mirror_file >/dev/null 2>&1 || _mirror_file() { :; }
@@ -199,7 +204,11 @@ case "$_FB_STATE" in
     #   메인 전용(PIPELINE_UUID 부재 + 부모 체인 --agent-id 없음) · 입력 session_id == UUID 일 때만(세션 격리 (a)).
     #   비상 해제: hooks/DISABLE_STOP_MARKER_GATE (게이트와 함께 끈다)
     #   시스템 알림·팀원·다른 세션 메시지(_UPS_NOTIF — 런처의 구조 판정)는 사용자 지시가 아니므로 기록하지 않는다(사이클202, mars-da 제보).
-    if [[ -z "${PIPELINE_UUID:-}" && -z "${_UPS_NOTIF:-}" && ! -f "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_STOP_MARKER_GATE" ]]; then
+    # [F-HH-SW 하네스 정본 전환 C3 M5, ADR-092] 스위치 판독을 해석 모듈 한 경로로 — 기준 home(지금 리터럴 ${HARNESS_HOME:-$HOME/.harness}/current/hooks)을 그대로 넘긴다.
+    #   legacy 는 바이트 동치, release 만 <하네스 홈>/state/switches/ 를 본다. 해석 모듈 source·판정이 실패하면 리터럴로 폴백한다.
+    declare -F hp_switch_file >/dev/null 2>&1 || { [ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null; }
+    { hp_switch_file -v _UPS_SW_SMG STOP_MARKER_GATE home 2>/dev/null && [[ -n "$_UPS_SW_SMG" ]]; } || _UPS_SW_SMG="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_STOP_MARKER_GATE"
+    if [[ -z "${PIPELINE_UUID:-}" && -z "${_UPS_NOTIF:-}" && ! -f "$_UPS_SW_SMG" ]]; then
       _SM_SID=$(echo "$INPUT" | jq -r '.session_id // empty' 2>/dev/null)
       if [[ "$_SM_SID" == "$UUID" ]] && ! bash -c 'source "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/chain_agent.sh" && chain_agent_resolve' 2>/dev/null; then
         printf '%s' "$PROMPT" | timeout 5 python3 -I "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/scope_marker_autowrite.py" "$SESSION_DIR" 2>/dev/null || true
@@ -300,7 +309,7 @@ fi
 # 변경 이력: oroof가 ralph-loop를 내부 흡수(v4.0)하여 독립 스킬화됨 →
 #   더 이상 외부 ralph-loop 플러그인을 호출하지 않고 oroof 자체로 반복 검증 루프를 수행한다.
 # 시스템 알림·팀원·다른 세션 메시지(_UPS_NOTIF)는 반복 작업 요청이 아니다(사이클203).
-if [[ -z "${_UPS_NOTIF:-}" ]] && echo "$PROMPT" | grep -qP '(완성될?|없어질?|끝날|고쳐질|사라질|통과할|성공할|해결될?|없을)\s*때까지|반복(해(?!\S)|해서|해라|하라|적으로)|(계속\s*(해|실행|진행|반복))'; then
+if [[ -z "${_UPS_NOTIF:-}" ]] && _ups_is_repeat "$PROMPT"; then
   if ! echo "$PROMPT" | grep -qP '^\s*/oroof\b'; then
     # 사용자 입력을 args로 전달하도록 안내 (빈 args 호출 시 Phase 0 초기화 실패 방지)
     _OROOF_PROMPT=$(echo "$PROMPT" | head -1)
@@ -1180,6 +1189,16 @@ _ups_lite_emit() {  # $1=본문(또는 축약) 평문 — lite_notice=system_mes
   return 0
 }
 
+_ups_iss_mark() {  # $1=정규화 프롬프트 $2=반복 0|1 $3=턴 중 0|1 $4=1 이면 인자 없는 슬래시 — IDLE 팀원 위임 슬래시 표식 기록의 단일 지점
+  local _lib="${BASH_SOURCE[0]%/*}/lib/idle_spawn_slash.sh" _n=""
+  [[ -f "$_lib" ]] && . "$_lib" 2>/dev/null || return 0
+  if [[ "${4:-0}" == 1 ]]; then  # 인자 없는 슬래시는 허용 목록 스킬일 때만 기록한다(그 밖은 표식에 손대지 않는다)
+    [[ "$1" =~ ^/([A-Za-z0-9_-]+)([[:space:]]|\\|$) ]] && _n="${BASH_REMATCH[1]}"
+    [[ -n "$_n" ]] && _iss_skill_known "$_n" || return 0
+  fi
+  iss_record "$_UPS_SDIR" "$1" "$2" "$3" || true
+}
+
 _ups_require() {
   [[ -n "$_UPS_SDIR" && -d "$_UPS_SDIR" && -z "${PIPELINE_UUID:-}" ]] || return 0
   local _p="" _st="" _x="" _cls="" _oi=0 _ups_pfx=""
@@ -1224,6 +1243,24 @@ _ups_require() {
   #   위 WEEKGATE 와 같은 구간(실제 사용자 입력·메인만)이다. 접두사가 맞을 때만 lib 를 읽어 일반 입력 비용은 0 이다. 실패는 무시(면제 없음).
   if [[ "$_p" == /odtgwaiver* ]]; then
     . "${BASH_SOURCE[0]%/*}/lib/dtg_waiver_slash.sh" 2>/dev/null && dtgw_record_slash "$_UPS_SDIR" "$_p" "$_ups_pfx" 2>/dev/null
+    # [D-58 2026-11-27] 기록 결과를 화면에 1줄 낸다(D-57 과 같은 방식).
+    [[ -n "${_DTGW_RESULT:-}" ]] && printf '🧾 [odtgwaiver] %s\n' "${_DTGW_RESULT//[[:cntrl:]]/ }"
+  fi
+  # [DEPLOY-WAIVER] 2026-11-26 하네스 정본 전환 C3 M5(ADR-092) — 사용자가 직접 입력한 "/odeploywaiver <사유>" 만 배포 일회 면제 표식(<하네스 상태>/deploy/waiver.json)에 기록한다.
+  #   위 DTG-WAIVER 와 같은 구간(실제 사용자 입력·메인만)이다. lib 파일이 있을 때만 읽는다(ff checkout 중 반쯤 갱신된 순간 source 실패 방지). 실패는 무시(면제 없음).
+  if [[ "$_p" == /odeploywaiver* ]]; then
+    _ups_dwhd="${BASH_SOURCE[0]%/*}"
+    [ -f "$_ups_dwhd/lib/deploy_waiver_slash.sh" ] && . "$_ups_dwhd/lib/deploy_waiver_slash.sh" 2>/dev/null && dws_record_slash "$_UPS_SDIR" "$_p" "$_ups_pfx" 2>/dev/null
+    # [D-58 2026-11-27] 기록 결과를 화면에 1줄 낸다(D-57 과 같은 방식).
+    [[ -n "${_DWS_RESULT:-}" ]] && printf '🧾 [odeploywaiver] %s\n' "${_DWS_RESULT//[[:cntrl:]]/ }"
+  fi
+  # [CRUD-WAIVER] 2026-11-27 D-52 — 사용자가 직접 입력한 "/ocrudwaiver <사유>" 만 CRUD 판정 사용자 면제 표식(<하네스 상태>/crud_waiver/<키>.json)에 기록한다.
+  #   위 DEPLOY-WAIVER 와 같은 구간(실제 사용자 입력·메인만)이다. 하위 프로젝트는 hook 입력 cwd 로 정한다. lib 파일이 있을 때만 읽는다. 실패는 무시(면제 없음).
+  if [[ "$_p" == /ocrudwaiver* ]]; then
+    _ups_cwhd="${BASH_SOURCE[0]%/*}"
+    [ -f "$_ups_cwhd/lib/crud_waiver_slash.sh" ] && . "$_ups_cwhd/lib/crud_waiver_slash.sh" 2>/dev/null && cws_record_slash "$_UPS_SDIR" "$_p" "$_ups_pfx" "$INPUT" 2>/dev/null
+    # [D-57 2026-11-27] 기록 결과를 화면에 1줄 낸다 — 성공·실패·분기 없는 옛 판을 사용자가 구별할 수 있게(표식 내용은 내지 않는다).
+    [[ -n "${_CWS_RESULT:-}" ]] && printf '🧾 [ocrudwaiver] %s\n' "${_CWS_RESULT//[[:cntrl:]]/ }"
   fi
   # [F-OTEAM] 팀원 메시지·시스템 알림은 위에서 돌아갔으므로 여기는 사용자 입력뿐이다. 새 입력이 오면 지난 표식은 항상 사라진다(영구 정지 방지).
   rm -f "$_UPS_SDIR/oteam_required" "$_UPS_SDIR/oteam_spawned" "$_UPS_SDIR/oteam_stop_count" 2>/dev/null
@@ -1236,6 +1273,11 @@ _ups_require() {
     [[ -e "$_UPS_SDIR/entry_required" ]] && rm -f "$_UPS_SDIR/entry_required" 2>/dev/null  # [OIA-DUAL] 신 요구 표식도 함께 지운다
     _ups_ilog ox
     (( _OIA_PUB )) && _oia_xev ox "ox"  # [OIA-B3] 면제 이벤트 1줄. 면제 표식은 쓰지 않는다(F-INTAUG-1 판정을 넓히지 않음)
+    # [IDLE-SPAWN] 턴 시작 /ox 는 남아 있던 IDLE 위임 표식을 지운다(턴 중 /ox 는 유지 — 일반 문장·그 밖 슬래시와 같은 규칙). /ox 자체는 표식을 쓰지 않는다.
+    #   턴 중 판정은 아래 본 경로와 같은 기준(turn_tool_at 이 turn_stop_at 보다 새로움)을 읽기만 한다(ointaug_midturn 은 건드리지 않는다).
+    local _ox_mid=0
+    if [[ -e "$_UPS_SDIR/turn_tool_at" && -e "$_UPS_SDIR/turn_stop_at" && "$_UPS_SDIR/turn_tool_at" -nt "$_UPS_SDIR/turn_stop_at" ]]; then _ox_mid=1; fi
+    _ups_iss_mark "$_p" 0 "$_ox_mid"
     return 0
   fi
   if declare -F intaug_is_bare_slash >/dev/null 2>&1 && intaug_is_bare_slash "$_p"; then
@@ -1248,6 +1290,7 @@ _ups_require() {
     touch -r "$_UPS_SDIR/last_prompt_epoch" "$_UPS_SDIR/ointaug_exempt" "$_UPS_SDIR/oia_exempt" 2>/dev/null  # [CLK] 기준점과 같은 시계 원천(역행 1.3초에도 _EXT == _EXBT)
     _ups_ilog bare
     if (( _OIA_PUB )); then [[ "$_p" =~ ^/([A-Za-z0-9_-]+) ]] && _oia_xev bare "${BASH_REMATCH[1]}" || _oia_xev bare ""; fi  # [OIA-B3]
+    _ups_iss_mark "$_p" 0 0 1
     return 0
   fi
   [[ -e "$_UPS_SDIR/ointaug_exempt" ]] && rm -f "$_UPS_SDIR/ointaug_exempt" 2>/dev/null
@@ -1269,11 +1312,19 @@ _ups_require() {
   # [INTAUG3-MIDTURN] 턴 진행 중 도착한 입력 표식 — 마지막 메인 실행 도구(turn_tool_at, F-INTAUG-3 게이트가 씀)가
   #   마지막 Stop(turn_stop_at, F-INTAUG-4 Stop hook 이 씀)보다 나중이면 턴 중이다. 내용은 이 입력의 요구 표식 값(_ups_now)이다.
   #   둘 중 하나라도 없으면 판정 불가 → 턴 시작으로 보고 표식을 지운다(fail-safe 차단). 빌트인 -nt(나노초) 비교만 쓴다.
+  local _iss_mid=0 _iss_rep=0 _iss_t=""
   if [[ -e "$_UPS_SDIR/turn_tool_at" && -e "$_UPS_SDIR/turn_stop_at" && "$_UPS_SDIR/turn_tool_at" -nt "$_UPS_SDIR/turn_stop_at" ]]; then
+    _iss_mid=1
     printf '%s' "$_ups_now" > "$_UPS_SDIR/ointaug_midturn" 2>/dev/null
   else
     rm -f "$_UPS_SDIR/ointaug_midturn" 2>/dev/null
   fi
+  # [IDLE-SPAWN] 실제 사용자 입력마다 1회 — IDLE 팀원 위임 슬래시 표식을 기록·유지·삭제한다(lib/idle_spawn_slash.sh, 판정 규칙은 그 파일 머리말).
+  #   팀원 메시지·알림·타 세션 통지·PIPELINE_UUID 보유 프로세스는 위에서 돌아갔으므로 여기 오지 않는다. 반복 작업 값은 본문과 같은 _ups_is_repeat 로 정한다.
+  #   표식 기록 실패는 무시한다(표식 없음 = 가드는 차단 쪽). 기록 지점은 `_ups_iss_mark` 1곳(호출은 bare 분기와 여기 2곳).
+  _iss_t="${_p//\\n/ }"; _iss_t="${_iss_t//\\t/ }"
+  if [[ "$_p" != /* ]] && _ups_is_repeat "$_iss_t"; then _iss_rep=1; fi
+  _ups_iss_mark "$_p" "$_iss_rep" "$_iss_mid"
   if (( _OIA_PUB )); then
     _oia_publish "$_ups_now" "$_oi" "$_p" "$_ups_pfx"
   else

@@ -6,6 +6,7 @@
 #   출력  gp_gate_check → 0 통과 / 2 차단(stdout 에 block JSON 1줄, 표식 [F-GUARD-PROMOTE])
 #   금지  exit · set -e · 파일 쓰기(기록은 write_guard 의 log_hook_error 만) · write_guard 함수 의존
 #   정의  gp_gate_check 와 _gpg_* 함수, _GPG_* 변수뿐이다. hooks 위치는 ${HARNESS_HOME:-$HOME/.harness}/current/hooks 기준이다.
+#         [harness-home M4 2026-11-26] 같은 lib 의 harness_paths.sh 를 source 해 hp_*·_HP_* 도 정의된다(경로 계산 전용, 쓰기 없음).
 #   이 모듈은 source 된다 — 승격기 카나리 변이체는 exit 가 아니라 return 으로 끝내야 한다.
 #
 # ── 보호 대상 (문자열 경로 + realpath, 대소문자 무시) ─────────────────────────────────────────────
@@ -13,6 +14,8 @@
 #   hooks/lib/guard_promote_boot.sh(부트, 부트 후 불변)
 #   hooks/tests/test_pdg_readonly.sh · test_pdg_hook.sh · test_gp_self.sh · test_gp_gate.sh(고정 시험)
 #   hooks/backup/guard_promote/** (보관소) · hooks/logs/guard_promote* (잠금·저널·지문·regsha·감사)
+#   [harness-home M4 2026-11-26, ADR-092] 하네스 홈($HOME/.harness 와 해석 모듈 hp_harness_home)의 backup/guard_promote/** · logs/guard_promote*,
+#     해석 모듈 hp_gp_store · hp_logs_dir guard_promote 위치(그 아래 포함). 재귀 파괴·트리 덮어쓰기(수준 1)는 그 상위 디렉터리까지 본다.
 #
 # ── 판정 ─────────────────────────────────────────────────────────────────────────────────────
 #   파일 도구  대상·원본(이동·이름변경·삭제)·목적지(복사는 목적지만, 목적지가 디렉터리면 목적지/원본이름)가
@@ -98,6 +101,44 @@ _GPG_TOK='guard_promote|test_pdg_readonly|test_pdg_hook|gp_gate|test_gp_self|tes
 _GPG_GITW='checkout|restore|reset|stash|apply|am|cherry-pick|revert|merge|pull|rebase|switch|mv|rm|clean|read-tree|checkout-index|update-index|worktree'
 _GPG_B='(^|[^a-z0-9_.-])'     # 명령 이름 앞 경계(/bin/rm 의 / 는 허용)
 _GPG_E='([^a-z0-9_./-]|$)'    # 명령 이름 뒤 경계
+# [harness-home M4 2026-11-26, ADR-092] 하네스 홈의 승격기 보관소·로그 위치 — 모듈을 source 할 때 한 번만 계산한다(소문자·끝 / 제거).
+#   legacy 에서 hp_gp_store·hp_logs_dir 은 hooks/backup/guard_promote·hooks/logs 라 아래 리터럴 판정과 겹친다(판정 무변경).
+#   해석 모듈을 못 읽으면 빈 값이고 $HOME/.harness 고정 위치만 본다. 이 블록은 파일을 쓰지 않는다(hp_ensure 를 부르지 않는다).
+_GPG_HP_LOGS=""; _GPG_HP_STORE=""; _GPG_HH1=""; _GPG_HH2=""
+if [[ -f "${BASH_SOURCE[0]%/*}/harness_paths.sh" ]] && . "${BASH_SOURCE[0]%/*}/harness_paths.sh" 2>/dev/null; then
+  hp_logs_dir -v _GPG_HP_LOGS guard_promote 2>/dev/null || _GPG_HP_LOGS=""
+  hp_gp_store -v _GPG_HP_STORE 2>/dev/null || _GPG_HP_STORE=""
+  hp_harness_home -v _GPG_HH1 2>/dev/null || _GPG_HH1=""
+fi
+[[ -n "${HOME:-}" ]] && _GPG_HH2="$HOME/.harness"
+for _gpg_v in _GPG_HP_LOGS _GPG_HP_STORE _GPG_HH1 _GPG_HH2; do
+  _gpg_x="${!_gpg_v}"; _gpg_x="${_gpg_x,,}"
+  while [[ "${#_gpg_x}" -gt 1 && "$_gpg_x" == */ ]]; do _gpg_x="${_gpg_x%/}"; done
+  [[ "$_gpg_x" == /?* ]] || _gpg_x=""
+  printf -v "$_gpg_v" '%s' "$_gpg_x"
+done
+unset _gpg_v _gpg_x
+_gpg_hp_prot() {  # $1=소문자 정규화 경로 → 0: 하네스 홈·해석 모듈의 승격기 보관소·로그(또는 그 아래)
+  local _l="$1" _s
+  [[ -n "$_l" ]] || return 1
+  for _s in "$_GPG_HP_STORE" "${_GPG_HH1:+$_GPG_HH1/backup/guard_promote}" "${_GPG_HH2:+$_GPG_HH2/backup/guard_promote}"; do
+    [[ -n "$_s" ]] && [[ "$_l" == "$_s" || "$_l" == "$_s"/* ]] && return 0
+  done
+  for _s in "${_GPG_HH1:+$_GPG_HH1/logs}" "${_GPG_HH2:+$_GPG_HH2/logs}" "$_GPG_HP_LOGS"; do
+    [[ -n "$_s" ]] && [[ "$_l" == "$_s"/guard_promote* ]] && return 0
+  done
+  if [[ -n "$_GPG_HP_LOGS" && "${_GPG_HP_LOGS##*/}" == guard_promote* ]] && [[ "$_l" == "$_GPG_HP_LOGS" || "$_l" == "$_GPG_HP_LOGS"/* ]]; then return 0; fi
+  return 1
+}
+_gpg_hp_parent() {  # $1=소문자 정규화 경로 → 0: 위 보호 위치를 품은 디렉터리(_gpg_prot 수준 1 — 재귀 파괴·트리 덮어쓰기)
+  local _l="$1" _s
+  [[ -n "$_l" ]] || return 1
+  for _s in "$_GPG_HP_STORE" "$_GPG_HP_LOGS" "${_GPG_HH1:+$_GPG_HH1/backup/guard_promote}" "${_GPG_HH1:+$_GPG_HH1/logs}" \
+            "${_GPG_HH2:+$_GPG_HH2/backup/guard_promote}" "${_GPG_HH2:+$_GPG_HH2/logs}"; do
+    [[ -n "$_s" ]] && [[ "$_s" == "$_l" || "$_s" == "$_l"/* ]] && return 0
+  done
+  return 1
+}
 # ovb9(odev-4 2026-11-13) 차단 누락 보강: find -exec·-execdir·-ok·-okdir 와 find … | xargs 로 넘긴 명령이 아래 읽기 전용 목록 밖이면
 #   쓰기 수단으로 본다. 목록은 내용을 바꾸지 않는 조회 명령만 담는다(sort·sed·awk·tee·sh 류는 넣지 않는다).
 _GPG_RO_CMD='sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|md5sum|b2sum|cksum|cat|head|tail|wc|grep|egrep|fgrep|rg|ls|stat|file|diff|cmp|readlink|realpath|basename|dirname|du|od|xxd|hexdump|strings|echo|printf|test|true|false'
@@ -153,12 +194,14 @@ _gpg_prot() {
       */hooks/backup/guard_promote|*/hooks/backup/guard_promote/*|*/hooks/logs/guard_promote*) return 0 ;;
       */hooks/lib/gp_pyclass.py) return 0 ;;   # c214 R3: 해석기 분류기(이 모듈이 판정에 쓴다 — 등록부 gp_pyclass)
     esac
+    _gpg_hp_prot "$_l" && return 0   # [harness-home M4 2026-11-26] 하네스 홈 보관소·로그
     if [[ "$2" == "1" || "$2" == "2" ]]; then
       case "$_l" in
         */hooks|*/hooks/lib|*/hooks/tests|*/hooks/backup|*/hooks/logs) return 0 ;;
       esac
     fi
     if [[ "$2" == "1" ]]; then
+      _gpg_hp_parent "$_l" && return 0   # [harness-home M4 2026-11-26] 하네스 홈 보관소·로그의 상위
       for _h in "${HARNESS_HOME:-$HOME/.harness}/current/hooks" "$(realpath -m -- "${HARNESS_HOME:-$HOME/.harness}/current/hooks" 2>/dev/null)"; do
         [[ -n "$_h" ]] || continue
         _hl="${_h,,}"
@@ -386,6 +429,7 @@ _gpg_prot_s() {  # 문자열만(realpath 없이) — 글로브 전개 결과 대
     */hooks/tests/test_pdg_readonly.sh|*/hooks/tests/test_pdg_hook.sh|*/hooks/tests/test_gp_self.sh|*/hooks/tests/test_gp_gate.sh|\
     */hooks/backup/guard_promote|*/hooks/backup/guard_promote/*|*/hooks/logs/guard_promote*) return 0 ;;
   esac
+  _gpg_hp_prot "$_l" && return 0   # [harness-home M4 2026-11-26] 하네스 홈 보관소·로그
   return 1
 }
 
@@ -2894,7 +2938,15 @@ _gpg_shell_core() {  # → _GPG_HIT (c217: 호출부 _gpg_shell 이 && 명령에
   #   판정 시점 HOME 으로 펼친 경로를 믿을 수 없으므로 쓰기 수단과 함께라면 차단한다(차단 추가만 — 완화 없음).
   #   _keep 은 따옴표·역슬래시를 지운 대소문자 보존본이라 감춘 꼴이 HOME 으로 복원된다.
   if [[ "$_keep" == *'$HOME'* || "$_keep" == *'${HOME}'* ]]; then
-    local _hk="${_keep//\$\{HOME\}/}"
+    # [home-identity 2026-11-26] HOME 을 자기 값 그대로 다시 넘기는 단어(env -i HOME="$HOME" … 의 HOME="$HOME" · HOME=$HOME ·
+    #   HOME="${HOME}" · HOME=${HOME}, 앞은 명령 시작·공백, 뒤는 공백·끝)는 HOME 값을 바꾸지 않으므로 재대입으로 세지 않는다.
+    #   원문(_raw) 기준으로 정확한 글자만 뺀다 — 역슬래시(HOME=\$HOME)·작은따옴표(HOME='$HOME')·뒤붙이(HOME=$HOME/x · "$HOME"x)·
+    #   다른 변수(HOME="$OTHER")·감춘 이름(HO""ME=)은 빠지지 않아 종전대로 막힌다. 빼고 남은 대입 꼴이 하나라도 있으면 종전 판정이다.
+    #   쓰기 대상 판정(보호 경로·hooks)은 이 뒤의 일반 판정이 실제 HOME 으로 그대로 한다.
+    local _hraw="$_raw" _hid='(^|[[:space:]])HOME=("\$HOME"|\$HOME|"\$\{HOME\}"|\$\{HOME\})([[:space:]]|$)'
+    while [[ "$_hraw" =~ $_hid ]]; do _hraw="${_hraw/"${BASH_REMATCH[0]}"/ }"; done
+    local _hk="${_hraw//[\'\"\\]/}"
+    _hk="${_hk//\$\{HOME\}/}"
     _hk="${_hk//\$HOME/}"
     # c202 H: c201 의 "HOME 단어 잔존" 판정을 실제 대입 꼴(a~h)로 좁혔다 — 따옴표 안 메시지의 HOME 글자는 통과.
     #   감춘 꼴은 _keep 이 복원하므로 (a) 가 잡는다(GG-H123·H124). 한계: 따옴표 안 문구에 대입 꼴(HOME= · export HOME)
@@ -5067,8 +5119,13 @@ _gpg_tmpcp_seg() {
 #   <wt_lib.py> 실경로 == ${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/wt_lib.py 실경로이고 그 파일이 저장소에 추적되며 HEAD 와 내용이 같다(git diff --quiet) ·
 #   working_dir 가 하나이고 git 작업 폴더이며, 각 경로가 거기서 git 추적 파일이고 / 시작 · - 시작 · . · .. 성분이 없으며,
 #   <작업 폴더 최상위>/<경로> 의 글자·실경로가 실 hooks 와 같거나 아래·상위가 아니다(원본 저장소 = 실 hooks 를 품은 폴더에서 부르면 거둔다 → 차단 유지).
+# [adopt-prot 2026-11-26] D-15(C5 batch 1): 다음 두 꼴도 거둔다. 쓰기 자리(<작업 폴더 최상위>/<경로>)가 실 hooks 와 겹치면 차단은 그대로다.
+#   ① working_dir 가 없으면 wt_lib 와 같은 규칙으로 세션 기록(${CLAUDE_CONFIG_DIR}·$HOME/.claude 의 session-env/<sid>/worktrees.json)에서
+#      실제 linked worktree(.git 이 파일 · 최상위 == 자기)를 모아 정확히 하나일 때만 그 폴더를 작업 폴더로 쓴다(없음·둘 이상 → 차단).
+#   ② 경로가 작업 폴더에서 추적 파일이 아니면, 원본 checkout(공통 .git 의 상위)에 링크 성분 없는 일반 파일로 있고
+#      ignored 가 아닌 미추적 파일일 때만 인정한다(승격 뒤 새로 생긴 backup·logs 등 — 원본은 읽기만 한다).
 _gpg_adopt_ok() {
-  local _c _wd _lib _me _top _p _r _h _hh _x _g _ok _i=1 _np=0
+  local _c _wd _lib _me _top _p _r _h _hh _x _g _ok _i=1 _np=0 _sid _src _cd _rf _w _ws
   local -a _a=()
   local _cre='^[A-Za-z0-9_./@%+:,= -]+$' _ure='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   [[ "$TOOL_NAME" == mcp__oio__bash_exec || "$TOOL_NAME" == Bash ]] || return 1
@@ -5082,13 +5139,14 @@ _gpg_adopt_ok() {
   _me=$(realpath -e -- "${HARNESS_HOME:-$HOME/.harness}/current/hooks/lib/wt_lib.py" 2>/dev/null) && [[ "$_me" == /* ]] || return 1
   [[ "$(realpath -e -- "$_lib" 2>/dev/null)" == "$_me" ]] || return 1
   [[ "${_a[$((_i+1))]:-}" == adopt && "${_a[$((_i+2))]:-}" == --sid && "${_a[$((_i+3))]:-}" =~ $_ure && "${_a[$((_i+4))]:-}" == --paths ]] || return 1
-  _i=$((_i+5)); [[ $_i -lt ${#_a[@]} ]] || return 1
+  _sid="${_a[$((_i+3))]}"; _i=$((_i+5)); [[ $_i -lt ${#_a[@]} ]] || return 1
   # 위에서부터가 아니라 wt_lib.py 의 상위 폴더를 아래에서 위로 올라가며, 그 파일을 추적하는 첫 저장소(.git 이 있는 폴더)에서 HEAD 와 같은지 본다
   #   (AI 저장소는 .claude 안에 다른 저장소가 겹쳐 있어 rev-parse 최상위가 추적 저장소가 아닐 수 있다 — 2026-11-19 실측)
   _g="${_me%/*}"; _ok=1
   while [[ "$_g" == /?* ]]; do
     if [[ -e "$_g/.git" ]] && timeout 5 git -C "$_g" ls-files --error-unmatch -- "$_me" >/dev/null 2>&1; then
-      timeout 5 git -C "$_g" diff --quiet HEAD -- "$_me" >/dev/null 2>&1 && _ok=0
+      # [d93 2026-11-28] D-93: 선택 잠금 끔 + SIGTERM 먼저(5초), 2초 뒤에만 SIGKILL — git 이 index.lock 을 지울 기회를 준다
+      GIT_OPTIONAL_LOCKS=0 timeout -k 2 5 git -C "$_g" --no-optional-locks diff --quiet HEAD -- "$_me" >/dev/null 2>&1 && _ok=0
       break
     fi
     _g="${_g%/*}"
@@ -5099,12 +5157,38 @@ _gpg_adopt_ok() {
   else
     _wd=$(jq -r '[.working_dir,.cwd,.workdir] | map(select(type=="string" and . != "")) | unique | if length == 1 then .[0] else empty end' <<<"$_GPG_TI" 2>/dev/null)
   fi
+  if [[ -z "$_wd" ]]; then
+    # [adopt-prot 2026-11-26] ① working_dir 없음 → 세션 기록의 실제 linked worktree 하나(wt_lib adopt 가 실제로 쓰는 자리)
+    _ws=""
+    for _rf in "${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/session-env/$_sid/worktrees.json}" "$HOME/.claude/session-env/$_sid/worktrees.json"; do
+      [[ -n "$_rf" && -f "$_rf" ]] || continue
+      while IFS= read -r _w; do
+        [[ "$_w" == /?* && -f "$_w/.git" ]] || continue
+        _r=$(realpath -e -- "$_w" 2>/dev/null) && [[ "$_r" == /?* ]] || continue
+        [[ "$(timeout 5 git -C "$_r" rev-parse --show-toplevel 2>/dev/null)" == "$_r" ]] || continue
+        [[ $'\n'"$_ws"$'\n' == *$'\n'"$_r"$'\n'* ]] || _ws="${_ws:+$_ws$'\n'}$_r"
+      done < <(jq -r '[.[]? | objects | .worktree? | strings] | .[]' "$_rf" 2>/dev/null)
+    done
+    [[ -n "$_ws" && "$_ws" != *$'\n'* ]] || return 1
+    _wd="$_ws"
+  fi
   [[ "$_wd" == /* ]] || return 1
   _top=$(timeout 5 git -C "$_wd" rev-parse --show-toplevel 2>/dev/null) && [[ "$_top" == /* ]] || return 1
   for (( ; _i<${#_a[@]}; _i++ )); do
     _p="${_a[$_i]}"
     [[ "$_p" != /* && "$_p" != -* && "/$_p/" != */../* && "/$_p/" != */./* ]] || return 1
-    timeout 5 git -C "$_top" ls-files --error-unmatch -- "$_p" >/dev/null 2>&1 || return 1
+    if ! timeout 5 git -C "$_top" ls-files --error-unmatch -- "$_p" >/dev/null 2>&1; then
+      # [adopt-prot 2026-11-26] ② 원본 checkout 의 미추적 새 파일(링크 성분 없는 일반 파일 · ignored 아님)만 인정
+      if [[ -z "$_src" ]]; then
+        _cd=$(timeout 5 git -C "$_top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && [[ "$_cd" == /?* ]] || return 1
+        if [[ "${_cd##*/}" == .git ]]; then _src="${_cd%/*}"; else _src="$_top"; fi
+        _src=$(realpath -e -- "$_src" 2>/dev/null) && [[ "$_src" == /?* ]] || return 1
+      fi
+      [[ -f "$_src/$_p" && "$(realpath -e -- "$_src/$_p" 2>/dev/null)" == "$_src/$_p" ]] || return 1
+      # [adopt-prot 2026-11-26] 미추적 판정은 ls-files --others 대신 추적 아님 + check-ignore 로 본다(중첩 저장소 아래 파일은 --others 파일 경로 지정이 빈 출력 — AI 저장소 실측)
+      ! timeout 5 git -C "$_src" ls-files --error-unmatch -- "$_p" >/dev/null 2>&1 || return 1
+      timeout 5 git -C "$_src" check-ignore -q -- "$_p" >/dev/null 2>&1; [[ $? -eq 1 ]] || return 1
+    fi
     _r=$(realpath -m -- "$_top/$_p" 2>/dev/null); [[ -n "$_r" ]] || return 1
     for _h in "${HARNESS_HOME:-$HOME/.harness}/current/hooks" "$(realpath -m -- "${HARNESS_HOME:-$HOME/.harness}/current/hooks" 2>/dev/null)"; do
       [[ -n "$_h" && "$_h" == /* ]] || return 1
@@ -5116,6 +5200,139 @@ _gpg_adopt_ok() {
     _np=$((_np+1))
   done
   [[ $_np -ge 1 ]]
+}
+
+# [sessrun 2026-11-26] D-10 과차단: 세션 폴더(session-env/<UUID>/·scratchpad) 아래 python 스크립트를 실행하고 보호 이름은 그 인자로만 나오는
+#   단일 명령(판정기 c4_gate.py record test_gp_gate <WT>/…/test_gp_gate.sh <WT>/…/gp_gate.sh)이 규칙①(보호 이름 + 해석기)에 막히던 것.
+#   같은 스크립트를 인자 없이 실행하는 꼴은 종전에도 통과한다(2단계 스크립트 한계와 같은 등급) — 보호 이름을 인자로 넘겨도 새 능력이 없다.
+#   허용 조건(모두): Bash·bash_exec · env 파라미터 없음 · 명령이 따옴표·$·백틱·; | ( ) { } 글로브·역슬래시·개행 없는 한 줄 · && 없음 ·
+#   앞붙이는 setsid·nohup·timeout N 만 · python3[.n] + -B·-I·-E·-s·-S·-u 옵션만 · 스크립트는 .py 절대 리터럴(.. · ./ 없음, 보호 이름 없음)이고
+#   글자·실경로가 모두 $HOME/.claude/session-env/<UUID>/ · $CLAUDE_CONFIG_DIR/session-env/<UUID>/(각 실경로 포함) · /tmp/claude-<n>/<x>/<UUID>/scratchpad/ 아래 ·
+#   인자는 / 없는 단어 또는 절대 리터럴(.. · ./ 없음)이며 live hooks(${HARNESS_HOME:-$HOME/.harness}/current/hooks·실경로) 아래가 아님 ·
+#   리다이렉트는 2>&1 · < /dev/null · [1|2|&]>[>] 대상(대상은 /dev/null 또는 보호 이름 없는 절대 리터럴, hooks 경로·보호 대상·.. 아님) · & 는 맨 끝 하나만.
+_gpg_sr_root_ok() {  # $1=경로 → 0: 세션 폴더(session-env/<UUID>/…·scratchpad) 아래
+  local _p="$1" _r _u='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+  [[ "$_p" =~ ^/tmp/claude-[0-9]+/[^/]+/${_u}/scratchpad/.+ ]] && return 0
+  for _r in "${HOME:+$HOME/.claude/session-env}" "${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/session-env}" \
+            "$(realpath -e -- "$HOME/.claude/session-env" 2>/dev/null)" \
+            "$( [[ -n "${CLAUDE_CONFIG_DIR:-}" ]] && realpath -e -- "$CLAUDE_CONFIG_DIR/session-env" 2>/dev/null)"; do
+    [[ "$_r" == /?* ]] || continue
+    _r="${_r%/}"
+    [[ "${_p:0:${#_r}+1}" == "$_r/" && "${_p:${#_r}+1}" =~ ^${_u}/.+ ]] && return 0
+  done
+  return 1
+}
+_gpg_sr_lit() {  # $1=단어 → 0: 절대 리터럴(.. · ./ · // 없음)
+  [[ "$1" =~ ^/[A-Za-z0-9_./@%+:,=-]+$ && "$1/" != *//* && "/$1/" != */../* && "/$1/" != */./* ]]
+}
+_gpg_sr_live() {  # $1=절대 경로 → 0: live hooks 아래(또는 그 자체·상위)
+  local _h _hh _x _r
+  _r=$(realpath -m -- "$1" 2>/dev/null)
+  for _h in "${HARNESS_HOME:-$HOME/.harness}/current/hooks" "$(realpath -m -- "${HARNESS_HOME:-$HOME/.harness}/current/hooks" 2>/dev/null)"; do
+    [[ "$_h" == /?* ]] || continue
+    _hh="${_h,,}"; _hh="${_hh%/}"
+    for _x in "${1,,}" "${_r,,}"; do
+      [[ -n "$_x" ]] || continue
+      [[ "$_x" == "$_hh" || "$_x" == "$_hh"/* || "$_hh" == "$_x"/* ]] && return 0
+    done
+  done
+  return 1
+}
+_gpg_sr_tgt() {  # $1=리다이렉트 대상 → 0: 허용
+  local _t="$1" _r
+  [[ "$_t" == /dev/null ]] && return 0
+  _gpg_sr_lit "$_t" || return 1
+  [[ "${_t,,}" =~ $_GPG_TOK ]] && return 1
+  _gpg_prot "$_t" 1 && return 1
+  _r=$(realpath -m -- "$_t" 2>/dev/null); [[ "$_r" == /* ]] || return 1
+  [[ "${_t,,}" =~ (^|/)hooks(/|$) || "${_r,,}" =~ (^|/)hooks(/|$) ]] && return 1
+  _gpg_sr_live "$_t" && return 1
+  return 0
+}
+# [sessrun2 2026-11-27] D-53 과차단: 위 sessrun 꼴에 맨 앞 `cd <디렉터리> &&` 한 번이나 `GOAL_SESSION_DIR=<세션 폴더>` 앞붙이가 붙으면
+#   (판정기 record 원문: cd /tmp && GOAL_SESSION_DIR=<SD> python3 -B <SD>/c4_gate.py record test_pdg_readonly <WT>/…/test_pdg_readonly.sh)
+#   && 금지·python3 첫 단어 조건에 걸려 규칙①(보호 이름 + 해석기)에 막히던 것. 둘 다 새 쓰기 능력을 주지 않는 꼴만 좁게 더한다.
+#   cd: 명령 맨 앞 한 번 · 대상은 /tmp 또는 세션 폴더(session-env/<UUID>/… 실디렉터리, 글자·실경로 모두, hooks·live 아님) · 그 뒤에는 && 없음.
+#   GOAL_SESSION_DIR: cd 뒤 첫 단어 한 번만 · 값은 session-env/<UUID> 폴더 자체(끝 성분이 UUID, 글자·실경로 모두 세션 폴더 판정 통과)이고
+#   실행할 스크립트의 실경로가 그 폴더 안 · hooks 아님. 다른 이름의 환경 변수 앞붙이(PYTHONPATH·C4_EV·HOME 등)는 종전대로 막는다.
+_gpg_sr_cd_ok() {  # $1=cd 대상 → 0: /tmp 또는 세션 폴더 실디렉터리
+  local _d="$1" _r
+  [[ "$_d" == /tmp || "$_d" == /tmp/ ]] && return 0
+  _gpg_sr_lit "$_d" || return 1
+  [[ "${_d,,}" =~ $_GPG_TOK ]] && return 1
+  _r=$(realpath -e -- "$_d" 2>/dev/null) && [[ "$_r" == /* && -d "$_r" ]] || return 1
+  _gpg_sr_root_ok "${_d%/}/x" && _gpg_sr_root_ok "${_r%/}/x" || return 1
+  [[ "${_d,,}" =~ (^|/)hooks(/|$) || "${_r,,}" =~ (^|/)hooks(/|$) ]] && return 1
+  _gpg_sr_live "$_r" && return 1
+  return 0
+}
+_gpg_sr_gsd_ok() {  # $1=GOAL_SESSION_DIR 값 $2=스크립트 실경로 → 0: 값이 그 스크립트를 담은 session-env/<UUID> 폴더 자체
+  local _g="${1%/}" _r _u='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+  _gpg_sr_lit "$_g" || return 1
+  [[ "${_g##*/}" =~ ^${_u}$ ]] || return 1
+  _r=$(realpath -e -- "$_g" 2>/dev/null) && [[ "$_r" == /* && -d "$_r" ]] || return 1
+  [[ "${_r##*/}" == "${_g##*/}" ]] || return 1
+  _gpg_sr_root_ok "$_g/x" && _gpg_sr_root_ok "$_r/x" || return 1
+  [[ "$2" == "$_r"/* ]] || return 1
+  [[ "${_g,,}" =~ (^|/)hooks(/|$) || "${_r,,}" =~ (^|/)hooks(/|$) ]] && return 1
+  return 0
+}
+_gpg_sessrun_ok() {  # → 0: 위 허용 꼴(차단을 거둔다)
+  local _c _w _i=0 _n _scr _sr _t _cd _gsd _ng=0
+  local -a _a=()
+  [[ "$TOOL_NAME" == mcp__oio__bash_exec || "$TOOL_NAME" == Bash ]] || return 1
+  [[ "$(jq -r '[.env,.environ,.environment] | map(select(. != null)) | length' <<<"$_GPG_TI" 2>/dev/null)" == 0 ]] || return 1
+  _c=$(jq -r '[.command,.cmd] | map(select(type=="string"))[0] // empty' <<<"$_GPG_TI" 2>/dev/null)
+  [[ -n "$_c" && "$_c" =~ ^[A-Za-z0-9_./@%+:,=\&\<\>\ -]+$ ]] || return 1
+  if [[ "$_c" =~ ^cd\ +([^\ ]+)\ +\&\&\ +(.+)$ ]]; then   # [sessrun2 2026-11-27] 맨 앞 cd 한 번(/tmp·세션 폴더)
+    _cd="${BASH_REMATCH[1]}"; _c="${BASH_REMATCH[2]}"
+    _gpg_sr_cd_ok "$_cd" || return 1
+  fi
+  [[ "$_c" != *'&&'* ]] || return 1
+  read -r -a _a <<<"$_c"
+  _n=${#_a[@]}
+  if [[ "${_a[0]:-}" == GOAL_SESSION_DIR=* ]]; then   # [sessrun2 2026-11-27] 첫 단어 GOAL_SESSION_DIR 한 번(값은 아래에서 판정)
+    _gsd="${_a[0]#GOAL_SESSION_DIR=}"; _ng=1; _i=1
+    [[ -n "$_gsd" ]] || return 1
+  fi
+  while [[ $_i -lt $_n ]]; do
+    case "${_a[$_i]}" in
+      setsid|nohup) _i=$((_i+1)) ;;
+      timeout) [[ "${_a[$((_i+1))]:-}" =~ ^[0-9]+[smh]?$ ]] || return 1; _i=$((_i+2)) ;;
+      *) break ;;
+    esac
+  done
+  [[ "${_a[$_i]:-}" =~ ^(/usr/bin/)?python3(\.[0-9]+)?$ ]] || return 1
+  _i=$((_i+1))
+  while [[ $_i -lt $_n && "${_a[$_i]}" =~ ^-[BIEsSu]+$ ]]; do _i=$((_i+1)); done
+  _scr="${_a[$_i]:-}"
+  _gpg_sr_lit "$_scr" && [[ "$_scr" == *.py && ! "${_scr,,}" =~ $_GPG_TOK ]] || return 1
+  _sr=$(realpath -e -- "$_scr" 2>/dev/null) && [[ "$_sr" == /* ]] || return 1
+  _gpg_sr_root_ok "$_scr" && _gpg_sr_root_ok "$_sr" || return 1
+  _gpg_prot "$_scr" 1 && return 1
+  [[ "${_sr,,}" =~ (^|/)hooks(/|$) ]] && return 1
+  [[ $_ng -eq 0 ]] || _gpg_sr_gsd_ok "$_gsd" "$_sr" || return 1   # [sessrun2 2026-11-27]
+  _i=$((_i+1))
+  while [[ $_i -lt $_n ]]; do
+    _w="${_a[$_i]}"
+    case "$_w" in
+      '2>&1') ;;
+      '&') [[ $_i -eq $((_n-1)) ]] || return 1 ;;
+      '<') [[ "${_a[$((_i+1))]:-}" == /dev/null ]] || return 1; _i=$((_i+1)) ;;
+      '</dev/null') ;;
+      '>'|'>>'|'1>'|'1>>'|'2>'|'2>>'|'&>'|'&>>')
+        _t="${_a[$((_i+1))]:-}"; _gpg_sr_tgt "$_t" || return 1; _i=$((_i+1)) ;;
+      *)
+        if [[ "$_w" =~ ^(1|2|\&)?\>\>?(/.*)$ ]]; then
+          _gpg_sr_tgt "${BASH_REMATCH[2]}" || return 1
+        elif [[ "$_w" == *[\&\<\>]* ]]; then return 1
+        elif [[ "$_w" =~ ^[A-Za-z0-9_.,:=@%+-]+$ ]]; then :
+        elif _gpg_sr_lit "$_w"; then _gpg_sr_live "$_w" && return 1
+        else return 1; fi ;;
+    esac
+    _i=$((_i+1))
+  done
+  return 0
 }
 
 gp_gate_check() {
@@ -5131,7 +5348,7 @@ gp_gate_check() {
   _GPG_TI="${_GP_TI:-$(jq -c '.tool_input // {}' <<<"$INPUT" 2>/dev/null)}"
   [[ -n "$_GPG_TI" ]] || return 0
   if [[ "$_k" == "shell" ]]; then _gpg_shell; else _gpg_file "$_k"; fi
-  if [[ "$_k" == "shell" && -n "$_GPG_HIT" ]]; then { _gpg_ovb5_ok || _gpg_adopt_ok; } && _GPG_HIT=""   # ovb5(odev-19 2026-11-11) 사후 판정 · [adopt 2026-11-19] wt_lib adopt 허용 꼴
+  if [[ "$_k" == "shell" && -n "$_GPG_HIT" ]]; then { _gpg_ovb5_ok || _gpg_adopt_ok || _gpg_sessrun_ok; } && _GPG_HIT=""   # ovb5(odev-19 2026-11-11) 사후 판정 · [adopt 2026-11-19] wt_lib adopt 허용 꼴 · [sessrun 2026-11-26] 세션 폴더 스크립트 실행 꼴
   elif [[ "$_k" == "shell" ]]; then _gpg_ovb5_taint && _GPG_HIT="셸 명령(${_GPG_OVB5_WHY})"
     [[ -n "$_GPG_HIT" ]] || { _gpg_ovb6_hidden && _GPG_HIT="셸 명령(${_GPG_OVB6_WHY})"; }; fi   # ovb5(odev-19 2026-11-11) 링크 보존 사본·같은 명령 스크립트 · ovb6(odev-29 2026-11-11) 명령 치환·같은 명령 python 파일
   [[ -n "$_GPG_HIT" ]] || return 0

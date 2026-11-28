@@ -420,6 +420,15 @@ def main():
         try:
             root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             logdir = os.path.join(root, "logs")
+            try:
+                d = os.path.dirname(os.path.abspath(__file__))
+                if d not in sys.path:
+                    sys.path.insert(0, d)
+                import harness_paths
+                if harness_paths.mode() == "release":
+                    logdir = harness_paths.logs_dir()
+            except Exception:
+                pass
             if os.path.isdir(logdir):
                 with open(os.path.join(logdir, "kill_negpid_guard.log"), "a", encoding="utf-8") as f:
                     f.write("internal_error %s\n" % type(exc).__name__)

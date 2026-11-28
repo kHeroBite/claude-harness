@@ -1,0 +1,21 @@
+{
+ "schema": 1,
+ "note": "F-IDLE-SPAWN 사용자 슬래시 표식 예외의 허용 목록 단일 출처. 표식 스킬별로 name_prefixes(허용 팀원 이름 접두사)와 keep_while_entry_tier(다단계 위임 중 표식 유지 여부)를 둔다. 접두사 근거는 각 스킬 SKILL.md 의 name 전수 grep 이다.",
+ "skills": {
+  "oqa": {"name_prefixes": ["oqa-"], "keep_while_entry_tier": false},
+  "osonnet": {"name_prefixes": ["osonnet-"], "keep_while_entry_tier": false},
+  "oopus": {"name_prefixes": ["oopus-"], "keep_while_entry_tier": false},
+  "ohaiku": {"name_prefixes": ["ohaiku-"], "keep_while_entry_tier": false},
+  "oteam": {"name_prefixes": [""], "keep_while_entry_tier": false},
+  "odebug": {"name_prefixes": ["odebug-"], "keep_while_entry_tier": true},
+  "oroof": {"name_prefixes": ["oroof-"], "keep_while_entry_tier": true},
+  "osimple": {"name_prefixes": ["osimple-"], "keep_while_entry_tier": true},
+  "odeep": {"name_prefixes": ["odeep-", "scout-", "analyzer-", "architect-", "planner-", "simulator-", "reviewer-", "verifier-", "oplan_review-", "oresearch-"], "keep_while_entry_tier": true},
+  "onormal": {"name_prefixes": ["onormal-", "scout-", "analyzer-", "architect-", "planner-", "simulator-", "reviewer-", "verifier-", "oplan_review-", "oresearch-"], "keep_while_entry_tier": true},
+  "odebate": {"name_prefixes": ["oplan-", "비판가-", "배심원-"], "keep_while_entry_tier": true},
+  "oconsult": {"name_prefixes": ["oplan-consult-", "계획가-", "scout-", "analyzer-", "architect-", "planner-", "simulator-", "reviewer-", "verifier-", "oplan_review-", "oresearch-"], "keep_while_entry_tier": true},
+  "oplan": {"name_prefixes": ["oplan-", "비판가-", "배심원-", "계획가-", "scout-", "analyzer-", "architect-", "planner-", "simulator-", "reviewer-", "verifier-", "oplan_review-", "oresearch-"], "keep_while_entry_tier": true},
+  "opw": {"name_prefixes": ["opw-"], "keep_while_entry_tier": false},
+  "opwb": {"name_prefixes": ["opwb-"], "keep_while_entry_tier": false}
+ }
+}

@@ -338,7 +338,9 @@ def _run_git(args, cwd):
     """git 을 timeout 10초로 실행해 stdout(bytes)을 반환한다. 실패하면 None."""
     import subprocess
     try:
-        proc = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, timeout=10)
+        # [d93 2026-11-28] D-93: 선택 잠금 끔(status 가 index.lock 을 잡지 않게) + 시간 초과는 SIGTERM 먼저, 2초 뒤 SIGKILL
+        proc = subprocess.run(["timeout", "-k", "2", "10", "git", "--no-optional-locks"] + args, cwd=cwd,
+                              capture_output=True, timeout=15, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
     except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode != 0:
@@ -684,9 +686,26 @@ def _write_token_hits(path, content, start, base_cache, session_dir):
     return "clean", None
 
 
+# 2026-11-26 (C5 D-40): 겹 확장자 설정 견본(.mcp.json.example)이 마지막 확장자(.example)로만 읽혀 설정 파일로
+#   인정되지 않았고, 견본 안 서버 이름(mysql)이 코드 파일 이름 언급으로 db_found 가 됐다(비-CRUD 10건 make_partial).
+#   끝 접미사(견본 표식)를 한 번만 떼고 확장자를 본다. DML 재검사·CRUD 어휘 축은 그대로다.
+TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist")
+
+
+def _doc_ext(path):
+    """경로 확장자(실측). 끝 접미사 .example·.sample·.template·.dist 는 한 번 떼고 본다(.mcp.json.example → .json)."""
+    p = str(path)
+    low = p.lower()
+    for suf in TEMPLATE_SUFFIXES:
+        if low.endswith(suf) and len(os.path.basename(p)) > len(suf):
+            p = p[: -len(suf)]
+            break
+    return os.path.splitext(p)[1].lower()
+
+
 def _is_doc_config(path):
     """경로 확장자(실측)가 문서·설정 파일(DOC_CONFIG_EXTS)인가."""
-    return os.path.splitext(str(path))[1].lower() in DOC_CONFIG_EXTS
+    return _doc_ext(path) in DOC_CONFIG_EXTS
 
 
 # 2026-11-01 (conv_rea_20261101): 서드파티 스킬 참조문서(.md)의 영어 산문 "select … from" 이 DB_DML_PATTERN 의
@@ -701,7 +720,7 @@ DB_DML_WRITE_PATTERN = re.compile(
 
 def _doc_dml_pattern(path):
     """문서·설정 파일 재검사에 쓸 DML 패턴 — 산문 문서는 SELECT…FROM 가지를 뺀다."""
-    if os.path.splitext(str(path))[1].lower() in PROSE_DOC_EXTS:
+    if _doc_ext(path) in PROSE_DOC_EXTS:
         return DB_DML_WRITE_PATTERN
     return DB_DML_PATTERN
 
@@ -846,7 +865,42 @@ def _is_gate_self_file(path):
             _SELF_SCAN_EXCLUDED_LOGGED.add(real)
             print(f"SELF_SCAN_EXCLUDED: {real}")
         return True
+    # D-47(2026-11-27): 다른 경로(worktree 사본 등)라도 실행 중인 판정기 자기 파일과 바이트가 같으면(sha256 일치) 같은 판정기다.
+    #   write_guard F-CRUD-1 은 원본 경로 판정기로 돌리는데 변경 파일 목록에는 worktree 사본이 있어, 내용이 같은데도
+    #   패턴 문자열을 DB 접촉으로 셌다. 경로 이름은 보지 않고 내용만 비교한다 — 한 바이트라도 다르면 종전대로 스캔한다.
+    #   빈 파일·8MB 초과·판독 실패는 제외하지 않는다(fail-closed).
+    dg = _file_sha256(real)
+    if dg and dg in _gate_self_sha256s():
+        if real not in _SELF_SCAN_EXCLUDED_LOGGED:
+            _SELF_SCAN_EXCLUDED_LOGGED.add(real)
+            print(f"SELF_SCAN_EXCLUDED_SHA: {real} (sha256={dg[:12]} — 실행 중인 판정기 자기 파일과 바이트 동일)")
+        return True
     return False
+
+
+_SELF_SHA_CACHE = {}
+
+
+def _file_sha256(path):
+    """D-47: 일반 파일(빈 파일·8MB 초과 제외)의 내용 sha256, 아니면 None."""
+    import hashlib
+    try:
+        if not os.path.isfile(path):
+            return None
+        size = os.path.getsize(path)
+        if size == 0 or size > 8 * 1024 * 1024:
+            return None
+        with open(path, "rb") as fp:
+            return hashlib.sha256(fp.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def _gate_self_sha256s():
+    """D-47: 실행 중인 판정기 자기 파일 2개(_gate_self_realpaths)의 내용 sha256 집합(못 읽은 파일은 빠진다)."""
+    if "v" not in _SELF_SHA_CACHE:
+        _SELF_SHA_CACHE["v"] = {d for d in (_file_sha256(p) for p in _gate_self_realpaths()) if d}
+    return _SELF_SHA_CACHE["v"]
 
 
 # 2026-10-06 역라우팅 #2 정정 (conv_179129116825): 삭제 파일을 '판독 불가'와 분리한다.
@@ -2929,6 +2983,492 @@ def criteria_source_conflict(criteria_path):
     return (f"기준표 두 사본이 다르다 — 세션 루트 {root} ({len(a)}바이트) ≠ plans/ {plans} ({len(b)}바이트)")
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# ★D-43 — 저장소 DB 의존 실측 축(measure_repo_db_dependency)★ (2026-11-27, 다른 프로젝트 인계)
+# ─────────────────────────────────────────────────────────────────────────────
+#   원인: content 무효화(AC 본문 낱말 '저장·추가·삭제') 뒤 변경 범위 DB 접촉 0건이어도 경로 의심 파일
+#     (services/ 등)이 하나라도 있으면 path_and_content 로 하드 차단했다. DB 의존이 전혀 없는 UI 프레임워크
+#     저장소(로컬 레이아웃 '저장')가 낱말만으로 막혔다(F15).
+#   해법: 낱말(CRUD_KEYWORDS)·검증형 판정·scan_db_contact·경로 단계·item_crud 축은 무변경이다.
+#     "경로 의심 有 + 변경 범위 DB 접촉 0" 한 경우에만 변경 파일이 속한 git 저장소의 추적·미추적(무시 제외)
+#     파일 전수를 실측해, 아래 종류가 하나도 없을 때만 REPO_DB_DEPENDENCY_ZERO 로 면제한다.
+#     종류(kind): pkg(DB 패키지 참조)·type(DB 형식·raw ADO)·sql_file·db_file·connstr(연결 문자열)·
+#       sql_string(코드·설정 안 SQL 상수)·external_ref(저장소 밖 참조·.gitmodules)·other_store(다른 저장 수단)·
+#       http_mutation(HTTP 변경 요청 — 원격 API 가 서버 DB 를 바꿀 수 있어 기본 "0 아님", 사후 질문 C6-D43-HTTP.
+#         .PostAsync( 같은 호출 꼴만 센다 — 같은 이름의 메서드 선언 'Task DeleteAsync(' 는 호출이 아니다)
+#   fail-closed: not_git·scan_fail(ls-files 실패·예외)·cap(파일 수·바이트 상한)·non_utf8(이진 아닌 UTF-8 판독 실패)·
+#     multi_repo(변경 파일이 두 저장소 이상)는 전부 "0 아님"(REPO_DB_DEPENDENCY_FOUND) 이다.
+REPO_DB_SCAN_MAX_FILES = 20000
+REPO_DB_SCAN_MAX_BYTES = 200 * 1024 * 1024
+_RDB_HEAD = 8192
+_RDB_CODE_EXTS = frozenset({
+    ".cs", ".csx", ".vb", ".fs", ".fsx", ".py", ".pyw", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts",
+    ".java", ".kt", ".kts", ".scala", ".groovy", ".go", ".rs", ".php", ".rb", ".swift", ".dart", ".m", ".mm",
+    ".c", ".cc", ".cpp", ".h", ".hpp", ".lua", ".pl", ".sh", ".bash", ".ps1", ".psm1",
+    ".cshtml", ".razor", ".vue", ".svelte", ".xaml", ".aspx", ".ascx",
+})
+_RDB_CONFIG_EXTS = frozenset({".json", ".xml", ".config", ".yaml", ".yml", ".toml", ".ini", ".props", ".targets",
+                              ".csproj", ".vbproj", ".fsproj", ".env", ".properties", ".cfg", ".conf"})
+_RDB_DBFILE_EXTS = frozenset({".db", ".sqlite", ".sqlite3", ".db3", ".mdb", ".accdb", ".mdf", ".ldf", ".sdf",
+                              ".realm", ".frm", ".ibd"})
+_RDB_DOTNET_PKG = re.compile(
+    r"(?i)\b(?:Include|Update|id)\s*=\s*[\"'](?:Microsoft\.EntityFrameworkCore|EntityFramework|Dapper|"
+    r"System\.Data\.SqlClient|Microsoft\.Data\.SqlClient|Microsoft\.Data\.Sqlite|System\.Data\.SQLite|SQLitePCLRaw|"
+    r"sqlite-net|MySql\.Data|MySqlConnector|Pomelo\.EntityFrameworkCore|Npgsql|Oracle\.|MongoDB\.|LiteDB|Realm|"
+    r"StackExchange\.Redis|linq2db|NHibernate|ServiceStack\.OrmLite|SqlKata|RepoDb|PetaPoco|FluentMigrator|DbUp|"
+    r"Marten|RavenDB|Couchbase|Microsoft\.Azure\.Cosmos|Google\.Cloud\.Firestore|FirebaseAdmin|AWSSDK\.DynamoDBv2)")
+_RDB_NODE_PKGS = frozenset({
+    "mysql", "mysql2", "pg", "pg-promise", "postgres", "sqlite3", "better-sqlite3", "sqlite", "sql.js", "knex",
+    "prisma", "@prisma/client", "typeorm", "sequelize", "mongoose", "mongodb", "drizzle-orm", "kysely", "mssql",
+    "tedious", "oracledb", "objection", "bookshelf", "waterline", "redis", "ioredis", "firebase", "firebase-admin",
+    "@google-cloud/firestore", "@supabase/supabase-js", "lowdb", "nedb", "pouchdb", "realm",  # C7 Q56: dexie·idb·localforage 제외
+    "@aws-sdk/client-dynamodb", "aws-sdk", "couchbase", "cassandra-driver", "neo4j-driver",
+    "level", "lmdb", "@mikro-orm/core", "@neondatabase/serverless", "@planetscale/database", "@libsql/client",
+})
+_RDB_NODE_PREFIXES = ("@prisma/", "@mikro-orm/", "@typegoose/", "@supabase/", "@firebase/")
+_RDB_PY_PKG = re.compile(
+    r"(?im)(?:^|[\s\"'\[,(])(?:sqlalchemy|sqlmodel|psycopg2-binary|psycopg2|psycopg|pymysql|mysqlclient|"
+    r"mysql-connector-python|aiomysql|asyncpg|aiosqlite|peewee|django|pymongo|motor|redis|tortoise-orm|pony|"
+    r"databases|cx[-_]oracle|oracledb|pyodbc|pymssql|alembic|mongoengine|firebase-admin|google-cloud-firestore|"
+    r"boto3|supabase|tinydb|dataset|records)(?=[\s<>=~!\[;,\"')]|$)")
+_RDB_OTHER_MANIFEST_PKG = re.compile(
+    r"(?i)(?:gorm\.io|go-sql-driver/mysql|lib/pq|jackc/pgx|mattn/go-sqlite3|go\.mongodb\.org|jdbc|hibernate|"
+    r"mybatis|spring-boot-starter-data|spring-data|jooq|flyway|liquibase|\bsqlx\b|\bdiesel\b|rusqlite|sea-orm|"
+    r"tokio-postgres|activerecord|\bsequel\b|[\"']pg[\"']|mysql2|sqlite3|doctrine|illuminate/database|predis)")
+_RDB_PY_MANIFESTS = ("pyproject.toml", "pipfile", "setup.py", "setup.cfg", "environment.yml", "environment.yaml")
+_RDB_OTHER_MANIFESTS = ("go.mod", "pom.xml", "build.gradle", "build.gradle.kts", "cargo.toml", "gemfile",
+                        "composer.json")
+_RDB_TYPE = re.compile(
+    r"\b(?:DbContext|DbConnection|SqlConnection|MySqlConnection|NpgsqlConnection|SqliteConnection|SQLiteConnection|"
+    r"IDbConnection|OracleConnection|OleDbConnection|OdbcConnection|SqlCommand|MySqlCommand|NpgsqlCommand|"
+    r"SqliteCommand|SQLiteCommand|OracleCommand|OleDbCommand|OdbcCommand|DbCommand|IDbCommand|SqlDataAdapter|"
+    r"DbDataAdapter|SqlBulkCopy|ExecuteNonQuery|ExecuteReader|ExecuteScalar|CommandText|DbProviderFactory|"
+    r"DbProviderFactories|JdbcTemplate|PrismaClient|Sequelize)\b"
+    r"|\bDbSet\s*<|\bDriverManager\.getConnection\b|\bsqlite3\.connect\s*\(|\bcreate_(?:async_)?engine\s*\("
+    r"|\bsql\.Open\s*\(|\bgorm\.Open\s*\(|\bmongoose\.connect\b|\bknex\s*\(")
+_RDB_CONNSTR = re.compile(
+    r"(?i)<connectionStrings\b|[\"']?\bConnectionStrings[\"']?\s*[:=\[]|\bGetConnectionString\s*\("
+    r"|\bData\s+Source\s*=[^;\"'\n]*;|\bServer\s*=[^;\"'\n]*;[^\"'\n]*?\bDatabase\s*="
+    r"|\bInitial\s+Catalog\s*=|\bHost\s*=[^;\"'\n]*;[^\"'\n]*?\b(?:Username|User\s*Id|Database)\s*="
+    r"|\bDATABASE_URL\b|\bDB_(?:HOST|CONNECTION|URL|NAME|PASSWORD|USER)\b|\bjdbc:"  # Uid=·Pwd= 는 _rdb_connstr_short(D-54)
+    r"|\b(?:mysql|mariadb|postgres(?:ql)?|mongodb(?:\+srv)?|rediss?|mssql|sqlserver|sqlite|oracle)://")
+
+
+def _rdb_kw(word):
+    """SQL 낱말은 전부 대문자이거나 전부 소문자일 때만 센다('Select a file from …' 같은 화면 문구 제외)."""
+    return "(?:%s|%s)" % (word.upper(), word.lower())
+
+
+_RDB_SQL_STRING = re.compile(
+    r"(?:[\"'`]|@\")\s*(?:"
+    + _rdb_kw("select") + r"\s+[^\"'`;]{0,200}?\b" + _rdb_kw("from") + r"\s"
+    + r"|" + _rdb_kw("insert") + r"\s+(?:" + _rdb_kw("ignore") + r"\s+)?" + _rdb_kw("into") + r"\s"
+    + r"|" + _rdb_kw("update") + r"\s+[\w.\[\]`]+\s+" + _rdb_kw("set") + r"\s"
+    + r"|" + _rdb_kw("delete") + r"\s+" + _rdb_kw("from") + r"\s"
+    + r"|(?:" + _rdb_kw("create") + r"|" + _rdb_kw("alter") + r"|" + _rdb_kw("drop") + r")\s+" + _rdb_kw("table") + r"\s"
+    + r"|(?:" + _rdb_kw("merge") + r"|" + _rdb_kw("replace") + r")\s+" + _rdb_kw("into") + r"\s"
+    + r"|" + _rdb_kw("truncate") + r"\s+" + _rdb_kw("table") + r"\s)")
+_RDB_OTHER_STORE = re.compile(
+    r"\b(?:LiteDB|LiteDatabase|RealmConfiguration|RealmObject|StackExchange\.Redis|ConnectionMultiplexer|"
+    r"MongoClient|MongoDB\.Driver|IMongoCollection|IMongoDatabase|FirebaseApp|FirebaseFirestore|Firestore\w*|"
+    r"getFirestore|CosmosClient|AmazonDynamoDB\w*|DynamoDB\w*|TableServiceClient|Couchbase\w*|Cassandra\w*|"
+    r"Neo4j\w*|RavenDB|IDocumentStore|PouchDB|LevelDB|RocksDb|SupabaseClient)\b"  # C7 Q56: Dexie·localforage 제외
+    r"|\bRealm\s*\.\s*(?:GetInstance|open)\b|\bfirebase\s*\.\s*(?:firestore|database)\b"
+    r"|\b(?:window\.)?indexedDB\s*\.\s*open\b|\bredis\s*\.\s*createClient\b")
+_RDB_HTTP_MUTATION = re.compile(
+    r"\.\s*(?:PostAsync|PutAsync|DeleteAsync|PatchAsync|PostAsJsonAsync|PutAsJsonAsync|PatchAsJsonAsync)\s*\("
+    r"|\bHttpMethod\s*\.\s*(?:Post|Put|Delete|Patch)\b|\baxios\s*\.\s*(?:post|put|delete|patch)\s*\("
+    r"|(?i:\bmethod\s*:\s*[\"'](?:post|put|delete|patch)[\"'])|\$http\s*\.\s*(?:post|put|delete|patch)\s*\("
+    r"|\$\s*\.\s*post\s*\(|\bhttp\s*\.\s*(?:post|put|delete|patch)\s*[<(]"
+    r"|\b(?:requests|httpx|session)\s*\.\s*(?:post|put|delete|patch)\s*\("
+    r"|\bMethod\s*\.\s*(?:Post|Put|Delete|Patch)\b|(?i:\bmethod\s*=\s*[\"'](?:post|put|delete|patch)[\"'])")
+_RDB_MSBUILD_REF = re.compile(
+    r"(?i)<(ProjectReference|Reference)\b[^>]*?\bInclude\s*=\s*\"([^\"]+)\"|<HintPath>\s*([^<]+?)\s*</HintPath>")
+_RDB_JS_REL_IMPORT = re.compile(
+    r"(?m)(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(\s*|^\s*import\s+)[\"'](\.\.?/[^\"']*)[\"']")
+
+
+def _rdb_git(args, cwd, timeout=60):
+    """git 을 읽기 전용으로 실행한다. 성공이면 stdout(bytes), 실패면 None."""
+    import subprocess
+    try:
+        proc = subprocess.run(["git", "--no-optional-locks", "-C", cwd] + list(args), capture_output=True,
+                              timeout=timeout, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def _rdb_outside(root, base_dir, ref):
+    """ref(상대 경로)를 base_dir 기준으로 풀었을 때 root 밖이면 True."""
+    target = os.path.realpath(os.path.normpath(os.path.join(base_dir, ref.replace("\\", "/"))))
+    return not (target == root or target.startswith(root + os.sep))
+
+
+def _rdb_manifest_kind(rel, name, text, root, absolute):
+    """패키지 목록 파일이면 (kind, 근거) 또는 None."""
+    low = name.lower()
+    ext = os.path.splitext(low)[1]
+    if low == "packages.config" or ext in (".csproj", ".vbproj", ".fsproj", ".props", ".targets"):
+        mo = _RDB_DOTNET_PKG.search(text)
+        if mo:
+            return "pkg", mo.group(0)[:80]
+        for mo in _RDB_MSBUILD_REF.finditer(text):
+            tag, inc, hint = mo.group(1), mo.group(2), mo.group(3)
+            ref = hint if hint else inc
+            if tag and tag.lower() == "reference" and not hint and "\\" not in (inc or "") and "/" not in (inc or ""):
+                continue  # 어셈블리 이름 참조(경로 아님)
+            if "$(" in ref:
+                if tag and tag.lower() == "projectreference":
+                    return "external_ref", ref[:80]  # 변수 경로 프로젝트 참조는 판정 불가
+                continue
+            if _rdb_outside(root, os.path.dirname(absolute), ref):
+                return "external_ref", ref[:80]
+        return None
+    if low == "package.json":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return "scan_fail", "package.json 파싱 실패"
+        if not isinstance(data, dict):
+            return None
+        for key in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+            deps = data.get(key)
+            if not isinstance(deps, dict):
+                continue
+            for dep, ver in deps.items():
+                dep_l = str(dep).lower()
+                if dep_l in _RDB_NODE_PKGS or dep_l.startswith(_RDB_NODE_PREFIXES):
+                    return "pkg", "%s %s" % (key, dep)
+                ver = str(ver)
+                for pre in ("file:", "link:", "portal:"):
+                    if ver.startswith(pre) and _rdb_outside(root, os.path.dirname(absolute), ver[len(pre):]):
+                        return "external_ref", "%s %s" % (dep, ver[:60])
+        return None
+    if (low.startswith("requirements") and ext in (".txt", ".in")) or low.startswith("constraints") \
+            or low in _RDB_PY_MANIFESTS:
+        mo = _RDB_PY_PKG.search(text)
+        return ("pkg", mo.group(0).strip()[:80]) if mo else None
+    if low in _RDB_OTHER_MANIFESTS:
+        mo = _RDB_OTHER_MANIFEST_PKG.search(text)
+        return ("pkg", mo.group(0)[:80]) if mo else None
+    return None
+
+
+# D-51(2026-11-27, xkxk.frameworks.ui 인계 — 그쪽 사용자 확정 지시 "클라이언트 저장소는 DB 판정에서 빼라"):
+#   브라우저 클라이언트 저장소(IndexedDB·localStorage·sessionStorage)는 사용자 브라우저 안에만 있고 서버 DB 가 아니다.
+#   그 API 를 쓰는 JS 계열 파일에서는 그 API 때문에만 잡히는 흔적 2가지만 세지 않는다(_RDB_CLIENT_ONLY 전체 일치).
+#     · other_store 의 indexedDB.open — IndexedDB 열기 호출
+#     · connstr 의 DB_NAME 상수 — IndexedDB 데이터베이스 이름으로 쓰인다(DB_HOST·DB_URL·DB_PASSWORD 등은 계속 센다)
+#   같은 파일의 다른 흔적(연결 문자열·DB 형식·SQL 상수·다른 저장 수단·HTTP 변경 요청·밖 참조)과 저장소 안 다른 파일의
+#   서버 DB 흔적(패키지 참조·SQL 파일·DB 파일)은 그대로 센다(FOUND 유지). 변경 줄 DML 검출(scan_db_contact)은 무관하다.
+# ★C7(2026-11-27, 사후 질문 Q54·Q56·Q62 사용자 답)★
+#   Q54 선택지 원문 "HTTP 는 흔적에서 제외 — HTTP 변경 요청만 있으면 DB 흔적 0으로 보고 면제한다(원격 서버 DB 변경을
+#     놓칠 수 있다)": http_mutation 은 면제(/ocrudwaiver) 유무와 무관하게 더는 FOUND 사유가 아니다.
+#     _RDB_HTTP_MUTATION 은 남겨 매치한 파일을 skipped(weak_skipped 건수)에 기록만 한다.
+#   Q56 브라우저 로컬 저장소(IndexedDB·localStorage)는 DB 의존이 아니다: _RDB_CLIENT_EXTS 에 .html·.htm 을 더하고,
+#     IndexedDB·localStorage 순수 래퍼(dexie·idb·localforage)를 패키지 목록·다른 저장 수단 토큰에서 뺀다.
+#     PouchDB(서버 CouchDB 동기화 가능)·LevelDB·RocksDb 는 계속 센다(보수 해석).
+#   Q62 하위 프로젝트 범위(D-52)는 바꾸지 않는다. /ocrudwaiver 가 남기는 효과는 브라우저 파일 확장자 밖의
+#     클라이언트 저장소 흔적(예 .cs 의 localStorage + DB_NAME)을 세지 않는 것 하나로 좁아졌다.
+_RDB_CLIENT_EXTS = frozenset({".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte",
+                              ".html", ".htm"})  # C7 Q56: .html·.htm 추가
+_RDB_CLIENT_STORE = re.compile(r"\b(?:indexedDB|localStorage|sessionStorage)\b")
+_RDB_CLIENT_ONLY = re.compile(r"DB_NAME|(?:window\.)?indexedDB\s*\.\s*open")
+
+
+def _rdb_search(rx, text, client):
+    """rx 의 첫 매치. client 이면 클라이언트 저장소 전용 흔적(_RDB_CLIENT_ONLY 전체 일치)은 건너뛰고 다음 매치를 본다(D-51)."""
+    for mo in rx.finditer(text):
+        if client and _RDB_CLIENT_ONLY.fullmatch(mo.group(0)):
+            continue
+        return mo
+    return None
+
+
+def _rdb_file_kind(rel, root, absolute, text, waived=False, skipped=None):
+    """한 파일 본문의 DB 의존 흔적 (kind, 근거) 또는 None. 순서: pkg → connstr → type → sql_string → other_store → external_ref.
+
+    C7 Q54: HTTP 변경 요청은 면제와 무관하게 세지 않고 skipped 에 기록만 한다.
+    waived(D-52 사용자 면제 범위)면 브라우저 클라이언트 저장소 흔적을 파일 확장자와 무관하게 세지 않는다(C7 뒤 면제의 유일한 효과).
+    """
+    name = os.path.basename(rel)
+    ext = os.path.splitext(name.lower())[1]
+    hit = _rdb_manifest_kind(rel, name, text, root, absolute)
+    if hit:
+        return hit
+    client = (ext in _RDB_CLIENT_EXTS or waived) and _RDB_CLIENT_STORE.search(text) is not None  # D-51(waived 면 확장자 무관, D-52)
+    mo = _rdb_search(_RDB_CONNSTR, text, client)
+    if mo:
+        return "connstr", mo.group(0)[:80]
+    mo = _rdb_connstr_short(text)  # D-54: Uid=·Pwd= 는 같은 줄에 연결 문자열 꼴이 있을 때만
+    if mo:
+        return "connstr", mo.group(0)[:80]
+    is_code = ext in _RDB_CODE_EXTS
+    if is_code:
+        mo = _RDB_TYPE.search(text)
+        if mo:
+            return "type", mo.group(0)[:80]
+    if is_code or ext in _RDB_CONFIG_EXTS or name.lower().startswith(".env"):
+        mo = _RDB_SQL_STRING.search(text)
+        if mo:
+            return "sql_string", mo.group(0)[:80]
+    if is_code:
+        mo = _rdb_search(_RDB_OTHER_STORE, text, client)
+        if mo:
+            return "other_store", mo.group(0)[:80]
+        mo = _RDB_HTTP_MUTATION.search(text)
+        if mo and skipped is not None:  # C7 Q54: HTTP 변경 요청은 면제와 무관하게 세지 않고 기록만 한다(사용자 결정)
+            skipped.append("%s | %s" % (rel, mo.group(0)[:80]))
+        if ext in (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte"):
+            for mo in _RDB_JS_REL_IMPORT.finditer(text):
+                if _rdb_outside(root, os.path.dirname(absolute), mo.group(1)):
+                    return "external_ref", mo.group(1)[:80]
+    return None
+
+
+# D-52(2026-11-27, xkxk.frameworks.ui 인계 — 그쪽 사용자 결정 "xkxk는 추후에 서버db가 생길예정이다. 이 xkxk.frameworks.ui
+#   프로젝트만 서버db가 없을 예정이다."): 저장소 DB 의존 실측의 범위를 하위 프로젝트로 좁히고, 사용자 전용 면제를 둔다.
+#   ① 범위: 변경 파일이 모두 같은 하위 프로젝트(git 최상위 아래에서 자체 .claude 디렉터리를 가진 가장 가까운 폴더,
+#      ADR-086 — role_lib.sub_project_of 와 같은 규칙) 안이면 그 폴더만 본다. 하위 밖 파일이 하나라도 있거나 둘 이상에
+#      걸치면 종전대로 git 최상위 전체다(보수적). 하위 범위에서 .gitmodules 가 그 하위와 겹치면 external_ref 다.
+#   ② 면제: 사용자가 그 프로젝트 세션에서 직접 입력한 '/ocrudwaiver <사유>' 만 UserPromptSubmit hook(lib/crud_waiver_slash.sh)이
+#      <하네스 상태>/crud_waiver/<키>.json 에 기록한다. 키 = sha256("<git 공통 폴더>\n<하위 상대 경로>") 앞 32자.
+#      표식이 유효하면 그 범위에서 약한 흔적(메서드 이름 기준 HTTP 변경 요청, 브라우저 클라이언트 저장소 흔적을 파일
+#      확장자와 무관하게)만 세지 않는다. 강한 흔적(패키지·형식·SQL·DB 파일·연결 문자열·다른 저장 수단·밖 참조)은 그대로 FOUND.
+#   ③ 표식 검사: 일반 파일(링크 아님)·소유자 = 실행 사용자·그룹/기타 쓰기 권한 없음·8KB 이하·필드(version 1, kind,
+#      repo·sub 일치, 사유 10~500자, UUID, 입력 원문 sha256 꼴)·기록 시각이 지금-30일 ~ 지금+5분. 하나라도 어긋나면 면제 없음.
+#      입력 원문 해시를 대화 기록과 대조하지는 않는다(선례 면제들과 같은 수준 — 위조 차단은 write_guard F-HH-PROT).
+#   ④ D-54(같은 인계, 리드 결정): 연결 문자열의 짧고 일반적인 키 Uid·Pwd(뒤에 '=', 대소문자 무시)는 같은 줄에 연결 문자열 꼴
+#      (세미콜론으로 이어진 key=value 둘 이상, 또는 Server·Data Source·Database·Initial Catalog·Password·User Id 키 동반)이
+#      있을 때만 센다. Win32 구조체 필드 'uID = _uniqueId(…)' 같은 낱말을 연결 문자열로 오인하던 정밀도 정정이며,
+#      강한 흔적 분류(connstr)와 나머지 연결 문자열 대안은 그대로다. 면제와 무관하게 늘 적용된다.
+_RDB_CONNSTR_SHORT = re.compile(r"(?i)\b(?:Uid|Pwd)\s*=")
+#   쌍 판정은 연결 문자열 꼴(= 앞뒤 공백 없음, 키는 낱말 1~2개)만 센다 — 'n.uID = 7; var pwd = 1;' 같은 코드 문장은 쌍이 아니다.
+_RDB_CONNSTR_PAIR = re.compile(r"(?i)\b[A-Za-z][A-Za-z0-9_]*(?: [A-Za-z][A-Za-z0-9_]*)?=[^;=\s\"'][^;=\n\"']*;\s*[A-Za-z][A-Za-z0-9_]*(?: [A-Za-z][A-Za-z0-9_]*)?=")
+_RDB_CONNSTR_MATE = re.compile(r"(?i)\b(?:Server|Data\s+Source|Database|Initial\s+Catalog|Password|User\s*Id)\s*=")
+
+
+def _rdb_connstr_short(text):
+    """Uid=·Pwd= 첫 매치 중 같은 줄에 연결 문자열 꼴이 있는 것(D-54). 없으면 None."""
+    for mo in _RDB_CONNSTR_SHORT.finditer(text):
+        s = text.rfind("\n", 0, mo.start()) + 1
+        e = text.find("\n", mo.end())
+        line = text[s:(len(text) if e < 0 else e)][:4000]
+        if _RDB_CONNSTR_PAIR.search(line) or _RDB_CONNSTR_MATE.search(line):
+            return mo
+    return None
+
+
+CRUD_WAIVER_MAX_AGE = 30 * 86400
+CRUD_WAIVER_SKEW = 300
+_RDB_WAIVER_SID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_RDB_WAIVER_SHA = re.compile(r"[0-9a-f]{64}")
+
+
+def _rdb_subproject(top, path):
+    """path(실경로)가 top 아래 하위 프로젝트 안이면 그 폴더 실경로, 아니면 None(D-52)."""
+    if not (path == top or path.startswith(top + os.sep)):
+        return None
+    d = path if os.path.isdir(path) else os.path.dirname(path)
+    while d != top and d.startswith(top + os.sep):
+        if os.path.isdir(os.path.join(d, ".claude")):
+            return d
+        d = os.path.dirname(d)
+    return None
+
+
+def _rdb_gitmodules_hit(top, sub):
+    """하위 범위에서 git 최상위 .gitmodules 의 하위 저장소 경로가 sub 와 겹치면(또는 판독 불가면) True(D-52)."""
+    gm = os.path.join(top, ".gitmodules")
+    if not os.path.lexists(gm):
+        return False
+    try:
+        with open(gm, encoding="utf-8") as fp:
+            text = fp.read()
+    except (OSError, UnicodeDecodeError):
+        return True
+    for mo in re.finditer(r"(?m)^\s*path\s*=\s*(.+?)\s*$", text):
+        p = mo.group(1).strip().strip("/")
+        if p == sub or p.startswith(sub + "/") or sub.startswith(p + "/"):
+            return True
+    return False
+
+
+def _rdb_state_dir():
+    """이 판정기 트리의 hooks/lib/harness_paths.py 로 하네스 상태 폴더를 낸다. 못 내면 None(D-52)."""
+    import importlib.util
+    here = os.path.dirname(os.path.realpath(__file__))
+    hooks = os.path.realpath(os.path.join(here, "..", "..", "..", "hooks"))
+    mod = os.path.join(hooks, "lib", "harness_paths.py")
+    if not os.path.isfile(mod):
+        return None
+    spec = importlib.util.spec_from_file_location("_vce_harness_paths", mod)
+    hp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hp)
+    hp.init(self_path=hooks)
+    st = hp.state_dir()
+    return st if isinstance(st, str) and st.startswith("/") else None
+
+
+def _rdb_waiver(top, sub):
+    """git 최상위 top 의 하위 경로 sub("" = 저장소 전체)에 유효한 사용자 면제 표식이 있으면 그 dict, 아니면 None(D-52)."""
+    import hashlib
+    import stat
+    import time
+    try:
+        cm = _rdb_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], top, timeout=10)
+        if cm is None:
+            return None
+        common = os.path.realpath(cm.decode("utf-8", "replace").strip())
+        st = _rdb_state_dir()
+        if not st:
+            return None
+        wdir = os.path.join(st, "crud_waiver")
+        if os.path.islink(st) or os.path.islink(wdir):
+            return None
+        key = hashlib.sha256(("%s\n%s" % (common, sub)).encode("utf-8")).hexdigest()[:32]
+        f = os.path.join(wdir, key + ".json")
+        try:
+            info = os.lstat(f)
+        except OSError:
+            return None
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
+                or info.st_size > 8192):
+            return None
+        with open(f, encoding="utf-8") as fp:
+            d = json.load(fp)
+        if not isinstance(d, dict) or d.get("version") != 1 or d.get("kind") != "crud_waiver":
+            return None
+        if d.get("repo") != common or d.get("sub") != sub:
+            return None
+        reason = d.get("reason")
+        if not isinstance(reason, str) or not (10 <= len(reason.strip()) <= 500):
+            return None
+        ca = d.get("created_at")
+        if not isinstance(ca, int) or isinstance(ca, bool):
+            return None
+        age = time.time() - ca
+        if age < -CRUD_WAIVER_SKEW or age > CRUD_WAIVER_MAX_AGE:
+            return None
+        if not _RDB_WAIVER_SID.fullmatch(str(d.get("session_id", ""))):
+            return None
+        if not _RDB_WAIVER_SHA.fullmatch(str(d.get("prompt_sha256", ""))):
+            return None
+        return d
+    except Exception:  # 표식 검사 자체 실패는 면제 없음(fail-closed)
+        return None
+
+
+def measure_repo_db_dependency(changed_files):
+    """변경 파일이 속한 git 저장소 1곳의 DB 의존을 직접 실측한다(D-43).
+
+    반환: {"zero": bool, "kind": str|None, "file": str, "root": str, "files": int}
+      zero=True 는 저장소 추적·미추적(무시 제외) 파일 전수를 판독했고 DB 의존 흔적이 0건일 때뿐이다.
+      그 밖(흔적 발견·판정 불가)은 전부 zero=False 이며 kind 가 사유다.
+    """
+    res = {"zero": False, "kind": None, "file": "-", "root": "-", "files": 0, "scope": "repo", "sub": "",
+           "waiver": None, "weak_skipped": 0}
+    try:
+        roots = set()
+        reals = []  # D-52: 하위 프로젝트 판정용 변경 파일 실경로
+        for path in changed_files or []:
+            reals.append(os.path.realpath(str(path)))
+            d = str(path)
+            while d and not os.path.isdir(d):
+                parent = os.path.dirname(d)
+                if parent == d:
+                    break
+                d = parent
+            top = _rdb_git(["rev-parse", "--show-toplevel"], d, timeout=10) if d and os.path.isdir(d) else None
+            top_s = top.decode("utf-8", "replace").strip() if top is not None else ""
+            if not top_s:
+                res.update(kind="not_git", file=str(path))
+                return res
+            roots.add(os.path.realpath(top_s))
+        if not roots:
+            res.update(kind="scan_fail", file="(변경 파일 없음)")
+            return res
+        if len(roots) > 1:
+            res.update(kind="multi_repo", file=" ".join(sorted(roots))[:200])
+            return res
+        top = roots.pop()
+        root = top
+        # D-52: 변경 파일이 모두 같은 하위 프로젝트(자체 .claude 를 가진 가장 가까운 폴더, ADR-086) 안이면 그 폴더만 본다.
+        #   하위 밖 파일이 하나라도 있거나 둘 이상에 걸치면 git 최상위 전체(종전, 보수적)다.
+        subs = {_rdb_subproject(top, p) for p in reals}
+        if len(subs) == 1 and None not in subs:
+            root = subs.pop()
+            res.update(scope="sub", sub=os.path.relpath(root, top))
+        res["root"] = root
+        if res["scope"] == "sub" and _rdb_gitmodules_hit(top, res["sub"]):
+            res.update(kind="external_ref", file=".gitmodules")
+            return res
+        waiver = _rdb_waiver(top, res["sub"])
+        if waiver:
+            res["waiver"] = {k: waiver.get(k) for k in ("name", "reason", "created_at", "session_id")}
+        skipped = []
+        out = _rdb_git(["-c", "core.quotepath=off", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                       root)
+        if out is None:
+            res.update(kind="scan_fail", file="git ls-files")
+            return res
+        rels = sorted({r for r in out.decode("utf-8", "surrogateescape").split("\0") if r})
+        res["files"] = len(rels)
+        if len(rels) > REPO_DB_SCAN_MAX_FILES:
+            res.update(kind="cap", file="파일 %d개 > 상한 %d" % (len(rels), REPO_DB_SCAN_MAX_FILES))
+            return res
+        total = 0
+        for rel in rels:
+            name = os.path.basename(rel)
+            low = name.lower()
+            ext = os.path.splitext(low)[1]
+            absolute = os.path.join(root, rel)
+            if low == ".gitmodules":
+                res.update(kind="external_ref", file=rel)
+                return res
+            if ext == ".sql":
+                res.update(kind="sql_file", file=rel)
+                return res
+            if ext in _RDB_DBFILE_EXTS:
+                res.update(kind="db_file", file=rel)
+                return res
+            if os.path.islink(absolute):
+                real = os.path.realpath(absolute)
+                if not (real == root or real.startswith(root + os.sep)):
+                    res.update(kind="external_ref", file=rel)
+                    return res
+            if not os.path.isfile(absolute):
+                continue  # 작업 트리에서 지워진 추적 파일·디렉터리(하위 저장소)는 본문이 없다
+            with open(absolute, "rb") as fp:
+                head = fp.read(_RDB_HEAD)
+                utf16 = head.startswith((b"\xff\xfe", b"\xfe\xff"))
+                if b"\0" in head and not utf16:
+                    total += len(head)
+                    continue  # 이진 파일(이름 판정은 위에서 끝났다)
+                data = head + fp.read()
+            total += len(data)
+            if total > REPO_DB_SCAN_MAX_BYTES:
+                res.update(kind="cap", file="바이트 %d > 상한 %d" % (total, REPO_DB_SCAN_MAX_BYTES))
+                return res
+            try:
+                text = data.decode("utf-16") if utf16 else data.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                res.update(kind="non_utf8", file=rel)
+                return res
+            hit = _rdb_file_kind(rel, root, absolute, text, waived=bool(waiver), skipped=skipped)
+            if hit:
+                res.update(kind=hit[0], file="%s | %s" % (rel, hit[1]), weak_skipped=len(skipped))
+                return res
+        res.update(zero=True, weak_skipped=len(skipped))
+        return res
+    except Exception as exc:  # 실측 자체 실패는 0 이 아니다(fail-closed)
+        res.update(zero=False, kind="scan_fail", file="%s: %s" % (type(exc).__name__, exc))
+        return res
+
+
 def _derive_crud_items(items, criteria_raw_data, file_assignment_path, exclude_test_fixtures=False):
     """F-CRUD-1 의 CRUD 집합 산출 — main()(--final 포함)과 emit_from_goal(기록 단계)이 같이 쓰는 단일 함수.
 
@@ -2968,8 +3508,29 @@ def _derive_crud_items(items, criteria_raw_data, file_assignment_path, exclude_t
             content_db_clean = False
             content_db_detail = {"reason": "no_assignment", "error": content_path_err}
         elif content_db_clean and content_path_suspects:
-            content_db_clean = False
-            content_db_detail = {"reason": "path_and_content", "suspects": content_path_suspects}
+            # D-43: 경로 의심 有 + 변경 범위 DB 접촉 0 이면 저장소 DB 의존을 직접 실측한다.
+            #   0 일 때만 면제(content_db_clean 유지)하고, 흔적·판정 불가는 종전대로 path_and_content 차단이다.
+            _dep = measure_repo_db_dependency(
+                list(content_path_suspects) + [f for f in content_db_detail.get("files", [])
+                                               if f not in content_path_suspects])
+            if _dep["zero"]:
+                print(
+                    f"REPO_DB_DEPENDENCY_ZERO: 저장소 {_dep['root']} 파일 {_dep['files']}개 전수 실측 — DB 패키지·형식·"
+                    f"SQL·연결 문자열·외부 참조·다른 저장 수단 0건(HTTP 변경 요청은 Q54 로 제외, {_dep.get('weak_skipped', 0)}건 기록), "
+                    f"경로 의심 {len(content_path_suspects)}개를 저장소 DB 의존 0으로 면제(D-43)"
+                )
+                if _dep.get("scope") == "sub":
+                    print(f"REPO_DB_SCOPE_SUBPROJECT: 하위 프로젝트 {_dep['sub']} 안만 실측(D-52)")
+                if _dep.get("waiver"):
+                    _w = _dep["waiver"]
+                    print(f"CRUD_WAIVER_APPLIED: 사용자 면제(/ocrudwaiver) {_w.get('name')} — 사유: {_w.get('reason')} — "
+                          "약한 흔적(브라우저 파일 확장자 밖 클라이언트 저장소)을 세지 않음(D-52, C7 Q56)")
+            else:
+                print(f"REPO_DB_DEPENDENCY_FOUND: {_dep['kind']} {_dep['file']}", file=sys.stderr)
+                if _dep.get("scope") == "sub":
+                    print(f"REPO_DB_SCOPE_SUBPROJECT: 하위 프로젝트 {_dep['sub']} 안만 실측(D-52)", file=sys.stderr)
+                content_db_clean = False
+                content_db_detail = {"reason": "path_and_content", "suspects": content_path_suspects}
         if content_db_clean:
             print(
                 "CONTENT_OVERRIDE_FACT_CLEARED: AC 본문 기인 무효화 — "

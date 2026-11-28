@@ -12,6 +12,8 @@
 깊이 2(본문 안의 실행까지), 파일 16개, 파일당 262144 바이트까지. NUL 이 든 파일·초과 파일·읽기 실패는 건너뛴다(잔존 한계).
 허용 목록: 이 hooks 트리의 lib/goal_autoscript_run.sh(판정 CLI 자체가 gas_cache 를 쓴다)·tests/test_gas_*.sh(임시 gas_cache 를 쓰는 시험).
   [TODO-022] 같은 git 저장소의 다른 작업 트리(본 저장소 ↔ worktree)의 같은 파일도, 실제 작업 트리 최상위 + 같은 common dir + 추적 + HEAD 와 같을 때만 허용한다.
+  [C5 D-21] 판정 CLI 는 ① 이 hooks 트리의 판정 CLI 와 바이트가 같은 같은 이름 파일 ② AI 원본 저장소(harness_paths.ai_root)와 같은 common dir 인 작업 트리의
+    추적·HEAD 동일 파일도 허용한다(배포 판 트리에서 도는 가드 ↔ AI 원본·worktree 의 판정 CLI). 시험 파일은 종전 기준만.
 셸 본문 전처리: 주석 줄 제거 · here-document 본문 제거(머리 줄은 남긴다) · '>' 나 '\\n' 이 든 작은따옴표 문자열은 Q 로 바꾼다
   (다른 파일에 쓸 스크립트 문면을 printf·echo 로 찍는 경우 과차단 방지).
 """
@@ -59,8 +61,10 @@ def _git(root, *args):
     import subprocess
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
-        r = subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                           text=True, env=env, timeout=1)
+        # [d93 2026-11-28] D-93: git diff 는 선택 잠금 끔과 무관하게 index.lock 을 잡는다(git 2.43 실측) — 시간 초과는 SIGTERM 먼저, 1초 뒤 SIGKILL
+        r = subprocess.run(["timeout", "-k", "1", "1", "git", "--no-optional-locks", "-C", root] + list(args),
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           text=True, env=dict(env, GIT_OPTIONAL_LOCKS="0"), timeout=4)
         return r.returncode, r.stdout
     except Exception:
         return 1, ""
@@ -81,20 +85,64 @@ def allowed_wt(p):
     if not _hk_cmn:
         rc, o = _git(os.path.dirname(os.path.dirname(HK)), "rev-parse", "--path-format=absolute", "--git-common-dir")
         _hk_cmn.append(os.path.realpath(o.strip()) if rc == 0 and o.strip() else "")
-    if _hk_cmn[0]:
+    # [C5 D-21] 판정 CLI 는 AI 원본 저장소의 git common dir 도 기준으로 인정한다(배포 판 트리는 git 이 아니라 _hk_cmn 이 비어 있다)
+    cmns = [c for c in (_hk_cmn[0], _ai_cmn() if m.group(2) == "lib/goal_autoscript_run.sh" else "") if c]
+    if cmns:
         rc, o = _git(root, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir")
         ls = o.splitlines()
-        if rc == 0 and len(ls) == 2 and os.path.realpath(ls[0]) == root and os.path.realpath(ls[1]) == _hk_cmn[0]:
+        if rc == 0 and len(ls) == 2 and os.path.realpath(ls[0]) == root and os.path.realpath(ls[1]) in cmns:
             if _git(root, "ls-files", "--error-unmatch", "--", rel)[0] == 0:
                 ok = _git(root, "diff", "--quiet", "HEAD", "--", rel)[0] == 0
     _wt_memo[p] = ok
     return ok
 
 
+_ai_memo, _same_ref = [], []
+
+
+def _ai_cmn():
+    # [C5 D-21] AI 원본 저장소의 git common dir — 경로 해석 모듈(harness_paths.ai_root: release 는 <하네스 홈>/state/ai_root·
+    #   ~/.config/claude-harness/ai_root 포인터, legacy 는 이 hooks 트리의 저장소)을 따른다. 실패는 빈 값(종전처럼 인정하지 않음)
+    if not _ai_memo:
+        v = ""
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+            import harness_paths
+            a = harness_paths.ai_root()
+            rc, o = _git(a, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            v = os.path.realpath(o.strip()) if rc == 0 and o.strip() else ""
+        except Exception:
+            v = ""
+        _ai_memo.append(v)
+    return _ai_memo[0]
+
+
+def _file_sha(f):
+    # 정규 파일·MAXB 이하일 때만 sha256, 그 밖은 None
+    import hashlib
+    try:
+        if not os.path.isfile(f) or os.path.getsize(f) > MAXB:
+            return None
+        with open(f, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def allowed_same(p):
+    # [C5 D-21] 이 hooks 트리의 판정 CLI(lib/goal_autoscript_run.sh)와 이름·바이트가 같은 정규 파일 — 다른 트리(배포 판 ↔ AI 원본)의 같은 판 CLI.
+    #   바이트가 같으면 같은 프로그램이다(형제 파일을 source 하지 않는다). 한 글자라도 다르면 종전처럼 본문을 검사한다
+    if os.path.basename(p) != "goal_autoscript_run.sh":
+        return False
+    if not _same_ref:
+        _same_ref.append(_file_sha(os.path.join(HK, "lib", "goal_autoscript_run.sh")))
+    return bool(_same_ref[0]) and _file_sha(p) == _same_ref[0]
+
+
 def allowed(p):
     if p.startswith(HK + "/") and ALLOW.fullmatch(p[len(HK) + 1:]):
         return True
-    return allowed_wt(p)
+    return allowed_same(p) or allowed_wt(p)
 
 
 def segments(cmd):

@@ -49,8 +49,9 @@ def git_env():
 def git(args, cwd=None, timeout=GIT_TIMEOUT):
     """git 실행. (rc, stdout, stderr). 시간 초과는 rc=124."""
     try:
-        p = subprocess.run(["git", "-c", "core.quotePath=false"] + list(args), cwd=cwd, env=git_env(), capture_output=True,
-                           text=True, timeout=timeout)
+        # [D-93] 시간 초과는 SIGTERM 먼저(git 이 index.lock 을 지울 기회), 2초 뒤 SIGKILL. 바깥 timeout 은 예비. rc 124·137 은 시간 초과
+        p = subprocess.run(["timeout", "-k", "2", str(timeout), "git", "-c", "core.quotePath=false"] + list(args), cwd=cwd,
+                           env=git_env(), capture_output=True, text=True, timeout=timeout + 5)
         return p.returncode, p.stdout.strip(), p.stderr.strip()
     except subprocess.TimeoutExpired:
         return 124, "", "timeout"
@@ -432,7 +433,7 @@ def default_ref(main):
 def status_entries(cwd):
     """git status 추적 변경의 (XY, 경로) 목록. rename 은 양쪽 경로를 모두 넣는다."""
     out, i = [], 0
-    parts = git_bytes(["status", "--porcelain", "-z", "--untracked-files=no"], cwd)[1].decode("utf-8", "replace").split("\0")
+    parts = git_bytes(["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=no"], cwd)[1].decode("utf-8", "replace").split("\0")
     while i < len(parts):
         ent = parts[i]
         i += 1
@@ -448,7 +449,7 @@ def status_entries(cwd):
 
 def wt_loss(wt, ref):
     """지우면 잃는 것: 추적 변경 수·untracked 수·기본 브랜치에 패치가 없는 커밋 수(ref 없으면 None)."""
-    rc, out, _ = git(["status", "--porcelain"], cwd=wt)
+    rc, out, _ = git(["--no-optional-locks", "status", "--porcelain"], cwd=wt)
     ls = out.splitlines() if rc == 0 else []
     uc = None
     if ref:
@@ -544,6 +545,7 @@ def session_name(known_only=False):
         except (OSError, subprocess.SubprocessError):
             n = ""
     n = re.sub(r"^claude-", "", n)
+    n = n.replace("+", ".")  # 하위 프로젝트 tmux 표기 '저장소+하위' 를 '.' 으로 복원
     n = re.sub(r"[^A-Za-z0-9._-]", "", n)[:20]
     if known_only:
         return n
@@ -730,7 +732,7 @@ def claim_live(rel, cur):
     w = cur.get("worktree", "")
     if not is_real_worktree(w):
         return False
-    if git(["status", "--porcelain", "--", rel], cwd=w)[1]:
+    if git(["--no-optional-locks", "status", "--porcelain", "--", rel], cwd=w)[1]:
         return True
     ref = default_ref(main_checkout(w) or w)
     if not ref:
@@ -1084,7 +1086,7 @@ def push(repo=None, sid="", permit=False):
     warnings = []
     if not is_linked(wt):
         warnings.append("원본 checkout 에서 push 한다 — worktree 에서 작업하는 것이 정책이다(경고만, 진행)")
-    if git(["status", "--porcelain", "--untracked-files=no"], cwd=wt)[1]:
+    if git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"], cwd=wt)[1]:
         return {"ok": False, "rc": RC_DIRTY, "error": "추적 변경이 남아 있다 — 먼저 커밋하라", "warnings": warnings}, RC_DIRTY
     c = canonical(wt)
     R, D = c.get("remote"), c.get("default_branch")
@@ -1239,8 +1241,9 @@ def adopt_path(sid):
 
 def git_bytes(args, cwd):
     try:
-        p = subprocess.run(["git", "-c", "core.quotePath=false"] + list(args), cwd=cwd, env=git_env(), capture_output=True,
-                           timeout=GIT_TIMEOUT)
+        # [D-93] 시간 초과는 SIGTERM 먼저, 2초 뒤 SIGKILL(바깥 timeout 은 예비)
+        p = subprocess.run(["timeout", "-k", "2", str(GIT_TIMEOUT), "git", "-c", "core.quotePath=false"] + list(args),
+                           cwd=cwd, env=git_env(), capture_output=True, timeout=GIT_TIMEOUT + 5)
         return p.returncode, p.stdout
     except (subprocess.SubprocessError, OSError):
         return 127, b""
@@ -1277,7 +1280,7 @@ def adopt(sid, paths, repo=None):
         if git(["check-ignore", "-q", "--", rel], cwd=main)[0] == 0:
             skipped[p] = "ignored 파일"
             continue
-        if git(["status", "--porcelain", "--", rel], cwd=wt)[1]:
+        if git(["--no-optional-locks", "status", "--porcelain", "--", rel], cwd=wt)[1]:
             skipped[p] = "worktree 에 이미 변경이 있음"
             continue
         dst = os.path.join(wt, rel)
@@ -1343,7 +1346,7 @@ def ff_blockers(main, branch_d, permit, allowed):
     if rc != 0 or cur != branch_d:
         return "원본이 %s 브랜치가 아님" % branch_d
     changed = set()
-    parts = git_bytes(["status", "--porcelain", "-z", "--untracked-files=no"], main)[1].decode("utf-8", "replace").split("\0")
+    parts = git_bytes(["--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=no"], main)[1].decode("utf-8", "replace").split("\0")
     i = 0
     while i < len(parts):
         ent = parts[i]

@@ -4,9 +4,9 @@
     "pdg_core": {
       "live": "lib/prod_deploy_guard.py",
       "test": "tests/test_pdg_readonly.sh",
-      "test_sha256": "a852f2d673bf71eab67ea89ed214cdf20b2ce45bd10cd63fddbb94fc145e1029",
-      "core_sha256": "c6beef955178fd46f1ecb6184563547f786240ab11ed19f419ae3c544a747736",
-      "min_pass": 1442,
+      "test_sha256": "20255cad1f4c54294116cc37eff450069e6e4b7401a723495ab083b6e9fdb0e2",
+      "core_sha256": "731dd6deea7a3d962a3438d39d1673af3670193e2a7979880d5cba5b107dfc2c",
+      "min_pass": 1481,
       "max_skip": 0,
       "lang": "python"
     },
@@ -23,7 +23,7 @@
       "live": "lib/guard_promote.sh",
       "test": "tests/test_gp_self.sh",
       "test_sha256": "2134a142af125f3d5afad4d7ceca02c4249009089e7f650d866d99c555381081",
-      "core_sha256": "e12e8bbe6a1a389acb2822193544f3cd778b0efdcb84772675bca23e99515b0c",
+      "core_sha256": "91293cb7c5159bdca9836595466d4f12c1a2f3ce5c7625345054259163d5e3e2",
       "min_pass": 70,
       "max_skip": 0,
       "lang": "promoter"
@@ -31,9 +31,9 @@
     "gp_gate": {
       "live": "lib/gp_gate.sh",
       "test": "tests/test_gp_gate.sh",
-      "test_sha256": "868912be73f5f7964e9dbc10e0984cd452c2828a108175e60452608469293557",
-      "core_sha256": "39a5ea15625a43d668b80baf94ef5f77818715709fa0e97290fa15fd2c0d7fec",
-      "min_pass": 1045,
+      "test_sha256": "88b6fe17face8ca89367b719ba4e13d71f2cd440163d5d35b5b3cd2f1f7c3557",
+      "core_sha256": "c9adc8a2b9391912d5706b858a86d2536b2adfa3274b7d999390eb50943238a3",
+      "min_pass": 1114,
       "max_skip": 0,
       "lang": "gp_gate"
     },
@@ -41,7 +41,7 @@
       "live": "lib/time_budget.sh",
       "test": "tests/test_tb_lkg.sh",
       "test_sha256": "d82e43c5472742f62c522bc5da17c003c33ba3bd312ce8b2efce65779e719140",
-      "core_sha256": "56eb1a7c3f60ed66975e8ea3ac9dfc5b36dc9c8df2bb7d00bf78372828b35fd9",
+      "core_sha256": "7f50c3c00f57e0eff699600fc16296fc1b0bf4f83cd59475f7c2ab4d3a1458cc",
       "min_pass": 127,
       "max_skip": 0,
       "lang": "bash"
@@ -122,7 +122,7 @@
       "live": "lib/weekly_limit_gate.py",
       "test": "tests/test_weekly_limit_gate.sh",
       "test_sha256": "bbc23b1613bec16d9409adbbe5602ef48724f385baf50ba4b1d3fca5c9a0dc91",
-      "core_sha256": "8c734b8f271a4b07888386ff2cfede835dc048ae1ca2ce24dad12b12a09d4a9b",
+      "core_sha256": "27a9e923fb2095179e55bcaed20f8efba13ed091f9cd0ad178a7e0308e6964fa",
       "min_pass": 34,
       "max_skip": 0,
       "lang": "python"
@@ -130,9 +130,9 @@
     "dtg_core": {
       "live": "lib/deploy_test_gate.py",
       "test": "tests/test_deploy_test_gate.sh",
-      "test_sha256": "b5d3483ec37f4f0fba02d9df4d9e42ac521f233b57195d6e9b8e8e5d1db396ad",
-      "core_sha256": "2e1760897782d1ced855fb1ec67abaffe8285d1341d03e64b92d8b48e24af328",
-      "min_pass": 38,
+      "test_sha256": "08aa29bb7c5d5c46fe31050c7be6176c836962209c53b8f2a8f626e7c3916077",
+      "core_sha256": "858b90fc055ab135e49d7aed0fbdbf8e149b4e1ad5e66781e5335f50a546e844",
+      "min_pass": 74,
       "max_skip": 0,
       "lang": "python"
     }

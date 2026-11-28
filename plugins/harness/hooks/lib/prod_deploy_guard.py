@@ -309,9 +309,50 @@ def _mask(s):
         return "MASK_ERROR"
 
 
+_HP_MOD = None
+
+
+def _load_harness_paths():
+    """자기 lib 폴더의 harness_paths.py 를 파일 경로로 1회 적재한다(ADR-092). 코어는 python3 -I 로 돌아 lib 가 import 경로에 없다.
+    -B 없이 도는 hook 이라 적재 중에는 바이트코드 기록을 끈다(lib 에 __pycache__ 를 만들지 않는다). 실패하면 예외를 그대로 낸다."""
+    global _HP_MOD
+    if _HP_MOD is not None:
+        return _HP_MOD
+    import importlib.util
+    saved = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "harness_paths", os.path.join(os.path.dirname(os.path.abspath(__file__)), "harness_paths.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["harness_paths"] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except Exception:
+            sys.modules.pop("harness_paths", None)
+            raise
+    finally:
+        sys.dont_write_bytecode = saved
+    _HP_MOD = mod
+    return mod
+
+
+def _logs_dir():
+    """가드 로그 폴더(ADR-092). 기존 <HOOK_DIR>/logs 를 그대로 두고, 해석 모듈이 release 모드일 때만 harness_paths.logs_dir() 로 덮어쓴다.
+    모듈이 없거나 적재·해석이 실패하면 기존 경로를 유지한다(legacy 바이트 동치)."""
+    d = os.path.join(HOOK_DIR, "logs")
+    try:
+        harness_paths = _load_harness_paths()
+        if harness_paths.mode() == "release":
+            d = harness_paths.logs_dir() or d
+    except Exception:
+        pass
+    return d
+
+
 def _log(line):
     try:
-        d = os.path.join(HOOK_DIR, "logs")
+        d = _logs_dir()
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, "prod_deploy_guard.log"), "a", encoding="utf-8") as f:
             f.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(NOW)), _mask(line)))
@@ -355,7 +396,7 @@ def _block_log(kind, rule, who, tool, inp, cmd, paths):
     try:
         if not HOOK_DIR:
             return
-        d = os.path.join(HOOK_DIR, "logs")
+        d = _logs_dir()
         os.makedirs(d, exist_ok=True)
         p = os.path.join(d, BLOCKS_LOG)
         try:
@@ -374,8 +415,21 @@ def _block_log(kind, rule, who, tool, inp, cmd, paths):
         pass
 
 
+def _switch_path():
+    """비상 스위치 파일 경로(ADR-092 §4-5). harness_paths.switch_file(SWITCH_NAME, "self:" + HOOK_DIR) 를 쓴다.
+    HOOK_DIR 이 비면 해석 모듈이 예외를 낸다. 모듈이 없거나 적재·해석이 실패하거나 빈 값이면 기존 join 경로로 폴백한다."""
+    try:
+        harness_paths = _load_harness_paths()
+        p = harness_paths.switch_file(SWITCH_NAME, "self:" + HOOK_DIR)
+    except Exception:
+        p = os.path.join(HOOK_DIR, SWITCH_NAME)
+    if not p:
+        p = os.path.join(HOOK_DIR, SWITCH_NAME)
+    return p
+
+
 def _switch_on():
-    p = os.path.join(HOOK_DIR, SWITCH_NAME)
+    p = _switch_path()
     try:
         age = NOW - os.path.getmtime(p)
     except Exception:
@@ -4077,7 +4131,7 @@ def _approval(inp, ti, tool, cmd, hit):
         uses, order, results = _ap_collect(_ap_tail_lines(path), sid)
         if not order:
             return False, "no_candidate", ""
-        ledger = os.path.join(HOOK_DIR, "logs", APPROVAL_LEDGER)
+        ledger = os.path.join(_logs_dir(), APPROVAL_LEDGER)
         consumed = _ap_consumed_ids(ledger)
         last = None
         for tid in reversed(order):   # 가장 최근 후보부터
@@ -4627,6 +4681,102 @@ def _self_git_ok(cmd):
     return any_git
 
 
+# pdg-self-promote(2026-11-26, C4-11): 승격기 단독 명령(promote·restore·verify)만 자기 보호를 통과시킨다.
+#   실행 방식은 bash_exec run_in_background=true + 리다이렉트·&·setsid 없는 단일 명령으로 고정한다(검토 B-4, D-15).
+_SELF_PROMOTE_IDS = {
+    "pdg_core": (os.path.join("lib", "prod_deploy_guard.py"), os.path.join("tests", "test_pdg_readonly.sh")),
+    "pdg_hook": ("PreToolUse_prod_deploy_guard.sh", os.path.join("tests", "test_pdg_hook.sh")),
+}
+_SELF_PROMOTE_BAD = re.compile(r"[;&|<>`$(){}\[\]*?~#!'\"\\\n\r]")
+
+
+def _same_bytes(a, b):
+    """D-50: 두 경로가 링크 아닌 일반 파일이고 내용 sha256 이 같은가(판정 중 예외는 거짓)."""
+    try:
+        if os.path.islink(a) or os.path.islink(b) or not (os.path.isfile(a) and os.path.isfile(b)):
+            return False
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            return hashlib.sha256(fa.read()).hexdigest() == hashlib.sha256(fb.read()).hexdigest()
+    except Exception:
+        return False
+
+
+def _self_promote_ai_hooks():
+    """D-50: AI 원본 hooks 실경로 — HOOK_DIR/lib 의 해석 모듈을 공유 적재와 따로 불러 init(self_path=HOOK_DIR) 뒤 ai_root() 로 정한다.
+    release 판에서는 하네스 홈 state/ai_root 포인터다. 못 정하면(모듈 부재·포인터 없음·폴더 없음·예외) None."""
+    try:
+        import importlib.util
+        lp = os.path.join(HOOK_DIR, "lib", "harness_paths.py")
+        if not HOOK_DIR or not os.path.isfile(lp):
+            return None
+        saved = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec = importlib.util.spec_from_file_location("_pdg_hp_ai_root", lp)
+            hp = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(hp)
+        finally:
+            sys.dont_write_bytecode = saved
+        hp.init(self_path=HOOK_DIR)
+        r = hp.ai_root()
+        if not isinstance(r, str) or not r.startswith("/"):
+            return None
+        d = os.path.realpath(os.path.join(r, ".claude", "hooks"))
+        return d if os.path.isdir(d) else None
+    except Exception:
+        return None
+
+
+def _self_promote_ok(cmd):
+    """자기 승격 허용: 구간 하나인 `bash <HOOK_DIR>/lib/guard_promote.sh promote|restore|verify …` 만 참이다.
+    ;·&&·|·리다이렉트·명령 치환·백그라운드 &·따옴표·변수·글롭·줄바꿈이 하나라도 있으면 거짓이다.
+    스크립트 경로는 절대경로이고 realpath 가 <HOOK_DIR>/lib/guard_promote.sh 여야 한다. id 는 pdg_core|pdg_hook 만,
+    --core·--test 값은 절대경로이며 realpath 가 그 id 의 live 파일 자신이거나 <HOOK_DIR>/candidates/ 아래 정규 파일(링크 아님)이어야 한다.
+    같은 옵션 두 번, --waive 등 다른 옵션, verify 뒤 인자, restore registry 는 거짓이다. 판정 중 예외도 거짓이다."""
+    try:
+        if not HOOK_DIR or not isinstance(cmd, str) or _SELF_PROMOTE_BAD.search(cmd):
+            return False
+        t = cmd.split()
+        if len(t) < 3 or t[0] != "bash" or not t[1].startswith("/"):
+            return False
+        hd = os.path.realpath(HOOK_DIR)
+        if os.path.realpath(t[1]) != os.path.join(hd, "lib", "guard_promote.sh"):
+            # D-50(2026-11-27): 정본 전환 뒤 hook 은 배포 판에서 돌지만 승격은 AI 원본 경로로 한다(CLAUDE.md 승격 경로).
+            #   AI 원본 hooks(해석 모듈 ai_root())의 승격기이고 그 바이트가 배포 판 승격기와 같을 때만 그 hooks 를 기준으로 삼는다.
+            #   --core·--test 값도 같은 기준(AI 원본 live 파일·AI 원본 candidates 아래 정규 파일)만 허용한다. 그 밖은 종전대로 거짓.
+            ai = _self_promote_ai_hooks()
+            if not ai or ai == hd or os.path.realpath(t[1]) != os.path.join(ai, "lib", "guard_promote.sh") \
+                    or not _same_bytes(os.path.join(ai, "lib", "guard_promote.sh"), os.path.join(hd, "lib", "guard_promote.sh")):
+                return False
+            hd = ai
+        sub = t[2]
+        if sub == "verify":
+            return len(t) == 3
+        if sub == "restore":
+            return len(t) == 4 and t[3] in _SELF_PROMOTE_IDS
+        if sub != "promote" or len(t) < 6 or t[3] not in _SELF_PROMOTE_IDS:
+            return False
+        live = dict(zip(("--core", "--test"), _SELF_PROMOTE_IDS[t[3]]))
+        cand = os.path.join(hd, "candidates") + os.sep
+        rest, seen = t[4:], set()
+        if len(rest) % 2:
+            return False
+        for i in range(0, len(rest), 2):
+            k, v = rest[i], rest[i + 1]
+            if k not in live or k in seen or not v.startswith("/"):
+                return False
+            seen.add(k)
+            rv = os.path.realpath(v)
+            if rv == os.path.join(hd, live[k]):
+                continue
+            if rv.startswith(cand) and os.path.isfile(rv) and not os.path.islink(v):
+                continue
+            return False
+        return bool(seen)
+    except Exception:
+        return False
+
+
 def main():
     try:
         inp = json.loads(sys.stdin.read() or "{}")
@@ -4662,6 +4812,9 @@ def main():
                 _log("PASS self-git who=%s cmd=%.200s" % (who, _mask(cmd)))
             elif not _all_strict(cmd) and _self_ext_ok(cmd):
                 _log("PASS self-ext who=%s cmd=%.200s" % (who, _mask(cmd)))
+            elif not _all_strict(cmd) and _self_promote_ok(cmd):
+                # pdg-self-promote(2026-11-26): 승격기 단독 명령만 — 결과는 guard_promote.log·verify 로 확인한다
+                _log("PASS self-promote who=%s cmd=%.200s" % (who, _mask(cmd)))
             elif not _all_strict(cmd):
                 _log("DENY self-modify who=%s cmd=%.200s" % (who, _mask(cmd)))
                 _block_log("self-modify", "", who, tool, inp, cmd, paths_n)

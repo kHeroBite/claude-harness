@@ -610,10 +610,24 @@ class ContentOverrideFactTest(unittest.TestCase):
 
     def test_j5_double_signal_blocks(self):
         # 경로 의심(Services/) 파일은 내용 무해라 path 단계를 통과하지만, AC 본문 의심과 겹치면 면제하지 않는다.
+        # D-48(2026-11-27): C6 D-43 뒤 이중 신호는 '저장소 전수 실측 DB 의존'이 0 이 아닐 때 막는다. 저장소에 DB 패키지
+        #   참조를 두어 이중 신호 차단이 그대로인지 본다(의존 0 저장소의 면제는 아래 j5b 와 D-43 시험이 맡는다).
+        self.write(self.repo, "App.csproj",
+                   '<Project><ItemGroup><PackageReference Include="' + "Dap" + 'per" Version="2.0" /></ItemGroup></Project>\n')
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-qm", "db pkg")
         rc, out = self._content_case({"Services/Tracking/Eng.cs": "class E{int a=1;}\n"})
         self.assertEqual(rc, 1, out)
         self.assertIn("CONTENT_OVERRIDE_FACT_BLOCKED: 실측 사유=path_and_content", out)
+        self.assertIn("REPO_DB_DEPENDENCY_FOUND: pkg", out)
         self.assertNotIn("CONTENT_OVERRIDE_FACT_CLEARED", out)
+
+    def test_j5b_double_signal_repo_db_zero_cleared(self):
+        # D-48: 같은 이중 신호라도 저장소 전수 실측 DB 의존이 0 이면 D-43 규칙대로 면제한다(계획 §3-8b, goal C6-90).
+        rc, out = self._content_case({"Services/Tracking/Eng.cs": "class E{int a=1;}\n"})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("REPO_DB_DEPENDENCY_ZERO", out)
+        self.assertIn("CONTENT_OVERRIDE_FACT_CLEARED", out)
 
     def test_j6_path_still_blocks(self):
         # 경로 기인 무효화(path)는 실측 이관 대상이 아니다 — content 분기를 타지 않고 즉시 하드 차단.

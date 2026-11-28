@@ -30,7 +30,9 @@ SELF_DIR="$(dirname "$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")")"
 CLI="${SELF_DIR}/../scripts/post_ask.py"
 
 # E0 — 비상 스위치(파일은 사용자만 만든다)
-[[ -f "${HOOKS_DIR}/DISABLE_POST_ASK_GUARD" ]] && exit 0
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_POST_ASK_GUARD home 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${HOOKS_DIR}/DISABLE_POST_ASK_GUARD"
+[[ -f "$_HP_SW1" ]] && exit 0
 
 # E1 — 의존 도구 부재 시 통과
 command -v jq >/dev/null 2>&1 || exit 0

@@ -20,6 +20,7 @@ invocation:
 사용자_직접_호출 (/oroof 슬래시 명령):
   판단_기준: system-reminder에 `💬 [IDLE 직접처리]` 또는 `⚡ [슬래시 명령] 라우팅 바이패스 — /oroof` 컨텍스트
   동작: 팀에이전트 spawn → 팀에이전트가 Phase 0/1/2 전체 실행
+  F-IDLE-SPAWN: IDLE spawn 은 사용자 /oroof 입력 또는 반복 작업 감지 입력 턴에만 통과하며 name 은 `oroof-` 로 시작해야 한다(그 밖은 hook 이 차단하므로 /oroof 직접 입력 또는 /ok 를 안내한다).
   절차:
     1. entry_tier=OK 기록 (IDLE 유지)
        mcp__oio__session_state(uuid="${UUID}", key="entry_tier", value="OK")

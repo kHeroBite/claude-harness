@@ -607,6 +607,9 @@ fi
 echo -e "\n${Y}[2] 고착 파이프라인 정리${NC}"
 for sdir in "$SESSION_ENV"/*/; do
   [ -d "$sdir" ] || continue
+  # [B8] 링크 세션(정본 전환 뒤 실체는 하네스 홈 work/<ID>/env/<UUID>)은 건너뛴다.
+  #   영구 실체 삭제는 harness_cleanup.py 한 곳만 한다. 이 섹션은 자기 세션을 이미 제외하므로 링크는 타 세션뿐이다.
+  [ -L "${sdir%/}" ] && continue
   uuid=$(basename "$sdir")
   state=$(state_read "${sdir}state" 2>/dev/null | awk '{print $1}' || echo "IDLE")
 
@@ -793,6 +796,9 @@ echo -e "\n${Y}[4] 빈 session-env 정리${NC}"
 CLEANED_SESSIONS=0
 for sdir in "$SESSION_ENV"/*/; do
   [ -d "$sdir" ] || continue
+  # [B8] 링크 세션은 건너뛴다 — `rm -rf "<링크>/"` 는 링크를 따라가 실체(work/<ID>/env/<UUID>) 안을 지운다.
+  #   끊긴 링크·실체 회수는 harness_cleanup.py --scope work 가 승인 표식 아래에서만 한다.
+  [ -L "${sdir%/}" ] && continue
   uuid=$(basename "$sdir")
   state=$(state_read "${sdir}state" 2>/dev/null | awk '{print $1}' || echo "")
 

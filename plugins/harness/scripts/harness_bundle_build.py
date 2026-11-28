@@ -101,6 +101,16 @@ def load_manifest(path):
         for ent in lst:
             if len(str(ent.get("reason", "")).strip()) < 10:
                 raise ConfigError(f"{key} 사유는 10자 이상이어야 함: {ent.get('path')}")
+    # [C9 D-34] lint.a2_allow 는 path·pattern(줄 정규식)·사유 10자 이상을 모두 요구한다(파일 전체 허용 금지)
+    for ent in m.get("lint", {}).get("a2_allow", []):
+        if not str(ent.get("path", "")).strip() or not str(ent.get("pattern", "")).strip():
+            raise ConfigError(f"lint.a2_allow 항목은 path·pattern 이 모두 있어야 함: {ent.get('path')}")
+        if len(str(ent.get("reason", "")).strip()) < 10:
+            raise ConfigError(f"lint.a2_allow 사유는 10자 이상이어야 함: {ent.get('path')}")
+        try:
+            re.compile(ent["pattern"])
+        except re.error:
+            raise ConfigError(f"lint.a2_allow pattern 정규식 오류: {ent.get('path')}")
     return m
 
 
@@ -818,8 +828,9 @@ def dirty_paths(out, manifest):
     roots = [r for r in managed_roots(manifest) if os.path.lexists(os.path.join(out, r))]
     if not roots:
         return []
-    r = subprocess.run(["git", "-C", out, "status", "--porcelain", "--"] + roots,
-                       capture_output=True, text=True, timeout=60)
+    # 읽기 전용 status — 옵션 잠금 해제로 index.lock·색인 재기록을 만들지 않는다(D-24)
+    r = subprocess.run(["git", "--no-optional-locks", "-C", out, "status", "--porcelain", "--"] + roots,
+                       capture_output=True, text=True, timeout=60, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
     return [ln for ln in r.stdout.splitlines() if ln.strip()]
 
 # ─────────────────────────────── lint ───────────────────────────────
@@ -1055,12 +1066,18 @@ def lint(out, manifest, report):
                 else:
                     report.add_lint("sq", item)
         allowed = [a for a in allow if fnmatch.fnmatchcase(rel, a["path"])]
+        # [C9 D-34] a2 허용 목록 — 옛 위치 판별 문자열·독스트링처럼 의도적으로 남긴 줄. 숨기지 않고 경고로 보인다.
+        a2_allowed = [a for a in L.get("a2_allow", []) if fnmatch.fnmatchcase(rel, a["path"])]
         for n, ln in enumerate(lines, 1):
             if home in ln:
                 report.add_lint("a", f"{rel}:{n}")
             for rx in a2:
                 if rx.search(ln):
-                    report.add_lint("a2", f"{rel}:{n} [{rx.pattern}]")
+                    item = f"{rel}:{n} [{rx.pattern}]"
+                    if any(re.search(a["pattern"], ln) for a in a2_allowed):
+                        report.add_lint_warn("a2", item)
+                    else:
+                        report.add_lint("a2", item)
                     break
             # (b)·(e) 는 실행되는 줄만 본다. 셸·py·conf·awk 의 '#' 주석 줄은 실행되지 않는다.
             if kind in ("sh", "py", "conf", "awk") and ln.lstrip().startswith("#"):
@@ -1139,8 +1156,10 @@ def lint(out, manifest, report):
 # ─────────────────────────────── 출력 ───────────────────────────────
 
 def skill_counts(src, out, manifest):
-    sk_src = os.path.join(src, ".claude/skills") if src else None
-    sk_out_rel = next((i["dst"].strip("/") for i in manifest["include"] if i.get("type") == "skills"), None)
+    # [C9 D-34] 원천은 매니페스트 include 의 type=skills src 다(BR 뒤 src/plugins/harness/skills, 옛 .claude/skills 아님)
+    sk_ent = next((i for i in manifest["include"] if i.get("type") == "skills"), None)
+    sk_src = os.path.join(src, sk_ent["src"].strip("/")) if src and sk_ent else None
+    sk_out_rel = sk_ent["dst"].strip("/") if sk_ent else None
 
     def names(d):
         if not d or not os.path.isdir(d):

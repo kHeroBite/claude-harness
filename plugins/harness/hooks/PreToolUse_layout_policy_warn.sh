@@ -1,7 +1,7 @@
 #!/bin/bash
 # 새 폴더가 레이아웃 정책 밖일 때 additionalContext 경고만 내는 PreToolUse hook (F-LAYOUT-WARN, 항상 exit 0)
 # 판정 대상: mcp__oio__dir_create / file_write(새 부모 폴더가 생길 때) / file_copy·file_move·dir_move 의 대상 / bash_exec 의 mkdir 리터럴 경로
-# 정책: 하네스 기본 .claude/config/layout_policy_default.json 위에 프로젝트 .claude/layout_policy.json 의 dirs 절을 더한다(리스트 합집합, 값 덮어쓰기)
+# 정책: 하네스 기본 .claude/config/layout_policy_default.json 위에 프로젝트 .harness/layout_policy.json(없으면 옛 위치 .claude/layout_policy.json, BP 이중 읽기)의 dirs 절을 더한다(리스트 합집합, 값 덮어쓰기)
 # 경고: 루트 허용 폴더 밖의 새 최상위 폴더, 금지 이름 패턴(판 사본·회차·팀원 이름 등)의 새 폴더
 # 원칙: 차단하지 않는다(항상 exit 0, stdout 은 경고 JSON 또는 비어 있음). 판정 예산 2초. 정책 파일 없음·손상·내부 오류는 fail-open(무경고).
 #       같은 경로는 세션당 1회만 경고한다(자기 세션 session-env/<session_id>/layout_warn_seen.txt 에만 기록).
@@ -142,7 +142,9 @@ def main():
             continue
         root, parts, k, rel = r
         dirs = base
-        pp = os.path.join(root, ".claude", "layout_policy.json")
+        pp = os.path.join(root, ".harness", "layout_policy.json")  # [BP] 새 위치 우선
+        if not os.path.isfile(pp):
+            pp = os.path.join(root, ".claude", "layout_policy.json")  # 옛 위치 폴백(이중 읽기)
         if os.path.isfile(pp):
             try:
                 dirs = merge_dirs(base, load_json(pp).get("dirs"))
@@ -192,7 +194,7 @@ def main():
     lines = ["⚠️ [layout 정책 경고] 새 폴더가 레이아웃 정책 밖입니다. 차단하지 않고 알리기만 합니다(경로당 세션 1회)."]
     for _, rel, reasons in msgs:
         lines.append("- `" + rel + "` — " + "; ".join(reasons))
-    lines.append("의도한 위치면 프로젝트 .claude/layout_policy.json 의 dirs 절(root_dirs_extra·tool_dirs·source_roots)에 선언하세요. 기본 정책은 .claude/config/layout_policy_default.json 입니다.")
+    lines.append("의도한 위치면 프로젝트 .harness/layout_policy.json(옛 위치 .claude/layout_policy.json) 의 dirs 절(root_dirs_extra·tool_dirs·source_roots)에 선언하세요. 기본 정책은 .claude/config/layout_policy_default.json 입니다.")
     emit("\n".join(lines))
 
 

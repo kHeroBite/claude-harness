@@ -181,6 +181,7 @@ Step_8_테스트_검수조건:
         금지(dash 미지원): $'\r' · [[ ]] · 배열 · ${PIPESTATUS} · 중괄호확장 {a,b}
         예시: "bash -c 'grep -c $'\"'\"'\\r'\"'\"' file.sh | grep -qx 0'" 처럼 bash 전용 문법은 반드시 bash -c 안에 둔다.
               POSIX 대안: "test \"$(grep -c \"$(printf '\\r')\" file.sh)\" = 0"
+      - ★비ASCII 문자 범위 금지★: grep/sed/awk/tr 에 `[가-힣]` 같은 범위를 쓰지 않는다(로케일 C 에서 rc=2, `!` 결합 시 거짓 PASS). 한국어 첫 줄 주석은 `python3 -B "${HARNESS_HOME:-$HOME/.harness}/current/scripts/ko_text_check.py" header <파일…>`, 콜론 종결은 `colon-end` 를 쓴다(L-1684).
       - ★작성 직후 사전 실행 (L-1384)★: 쓴 auto_script 는 acceptance_criteria.json 저장 전에 구문만이라도 실제로 실행해 본다
         (예: `bash -n`, `python3 -c "compile(...)"`). 큰따옴표 안 Windows 경로의 `\U` 같은 이스케이프 오류가 그대로 들어가는 것을 막는다.
       - ★무거운 시험은 1회 실행 후 결과 파일 공유 (L-1385)★: 여러 AC 가 같은 selftest 전체를 각자 다시 돌리게 설계하지 않는다.

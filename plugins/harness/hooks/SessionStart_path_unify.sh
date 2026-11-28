@@ -61,7 +61,10 @@ set -u
 _HOOK_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" || _HOOK_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 [ -r "${_HOOK_DIR}/lib/session_id.sh" ] || _HOOK_DIR="${HARNESS_HOME:-$HOME/.harness}/current/hooks"
 
-for _sw in "${_HOOK_DIR}/DISABLE_PATH_GUARD" "${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_PATH_GUARD"; do
+[ -f "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" ] && . "${BASH_SOURCE[0]%/*}/lib/harness_paths.sh" 2>/dev/null || :
+_HP_SW1=; hp_switch_file -v _HP_SW1 DISABLE_PATH_GUARD "self:${_HOOK_DIR}" 2>/dev/null && [ -n "$_HP_SW1" ] || _HP_SW1="${_HOOK_DIR}/DISABLE_PATH_GUARD"
+_HP_SW2=; hp_switch_file -v _HP_SW2 DISABLE_PATH_GUARD home 2>/dev/null && [ -n "$_HP_SW2" ] || _HP_SW2="${HARNESS_HOME:-$HOME/.harness}/current/hooks/DISABLE_PATH_GUARD"
+for _sw in "$_HP_SW1" "$_HP_SW2"; do
   [ -f "$_sw" ] && exit 0
 done
 
@@ -96,6 +99,30 @@ spu_prune_bak "$UUID"
 # HOME 이 실체, CCD 가 심링크. 방향 근거(실측): HOME 1,373 세션 ⊃ CCD 15 세션,
 # 교집합 15/15. 역방향은 HOME 전체를 /tmp 하위에 묶으므로 채택 불가.
 _RESULT=$(spu_unify "$UUID")
+
+# ── [B8] release 새 세션: 세션 UUID 변화를 자기 명부 파일에 1줄 남긴다(기준 계획 §5-6) ─────
+# 자기 실행기 ID 파일에만 쓴다. 재기동 재개(실체의 실행기 ID ≠ 자기 ID)면 resume 줄에 원래 ID(orig_lid)를 적는다.
+# compact 는 세션 UUID 가 바뀌지 않으므로 쓰지 않는다. 실패는 무시한다(fail-open, 출력 없음).
+if [ "${SPU_RELEASE:-0}" = 1 ] && [ -n "${SPU_HH:-}" ] && [ -f "${_HOOK_DIR}/lib/ledger.py" ]; then
+  _SRC=$(printf '%s' "$INPUT" | jq -r '.source // empty' 2>/dev/null)
+  _CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
+  [ -n "$_CWD" ] || _CWD="$PWD"
+  _OWN=""
+  if [[ ${CLAUDE_CONFIG_DIR:-} =~ ^/tmp/cc-([A-Za-z0-9][A-Za-z0-9._-]*)/?$ ]]; then _OWN=${BASH_REMATCH[1]}; else _OWN="$SPU_LID"; fi
+  _EV=""; _ORIG=""
+  case "$_SRC" in
+    compact) ;;
+    clear) _EV=change ;;
+    resume) _EV=resume ;;
+    *) _EV=start ;;
+  esac
+  if [ -n "$_EV" ] && [ "$SPU_LID" != "$_OWN" ]; then _EV=resume; _ORIG="$SPU_LID"; fi
+  if [ -n "$_EV" ]; then
+    python3 -B "${_HOOK_DIR}/lib/ledger.py" append --home "$SPU_HH" --lid "$_OWN" --event "$_EV" --sid "$UUID" \
+      --project "${_CWD##*/}" --project-path "$_CWD" --role "${CAS_LEDGER_ROLE:-}" --area "${CAS_LEDGER_AREA:-}" --agent "${CAS_LEDGER_AGENT:-}" \
+      --pid "${PPID:-0}" ${_ORIG:+--orig-lid "$_ORIG"} >/dev/null 2>&1 || :
+  fi
+fi
 
 case "$_RESULT" in
   BLOCKED:*)

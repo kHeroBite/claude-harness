@@ -61,7 +61,7 @@ Agent(
 ## 파이프라인 상태 처리
 
 ```yaml
-IDLE: 정상 spawn
+IDLE: 정상 spawn — IDLE 에서는 사용자가 직접 입력한 /osonnet 슬래시 턴에만 spawn 가능하다(F-IDLE-SPAWN). spawn 하는 팀원 name 은 `osonnet-` 로 시작해야 하며 자유 문장 위임은 oia 가 ok 로 바꾼다.
 OK/PLAN/DEV/TEST/DONE/FINISH: 정상 spawn (write_guard 통과 — Agent 도구 자체는 차단되지 않음)
 주의: 팀에이전트는 PIPELINE_UUID 자동 주입되어 write_guard.sh의 P4 분기로 통과
 ```

@@ -2,7 +2,7 @@
 """peer_hub.py(host)·peer_mcp.py(세션 클라이언트)·peer_takeover.py 가 함께 쓰는 공통 함수.
 
 경로
-  hub_home()      ${PEER_HUB_HOME:-$HOME/.claude/peer_hub}   host 상태(hub.json·tokens.json·state.json·blobs/)
+  hub_home()      ${PEER_HUB_HOME} → <하네스 홈>/shared/peer_hub(있을 때만) → $HOME/.claude/peer_hub   host 상태(hub.json·tokens.json·state.json·blobs/)
   client_home()   ${PEER_CLIENT_HOME:-$HOME/.config/claude-peer}  클라이언트 env(0600)
   inbox_root()    peer_ssh_notify.sh home 판정 결과(ADR-034) — 실패 시 같은 규칙을 파이썬으로 재현
 보안
@@ -97,8 +97,30 @@ def _home():
     return os.environ.get("HOME") or os.path.expanduser("~")
 
 
+def _shared_new(name):
+    """B9 새 위치 <하네스 홈>/shared/<name>(같은 배치 hooks/lib/harness_paths.py 의 shared_dir).
+    실폴더로 있고 HOME 아래일 때만 그 경로, 아니면 None. 새 위치를 스스로 만들지 않는다(없으면 옛 위치 폴백)."""
+    try:
+        import importlib.util
+        p = os.path.join(os.path.dirname(scripts_dir()), "hooks", "lib", "harness_paths.py")
+        spec = importlib.util.spec_from_file_location("_pc_harness_paths", p)
+        hp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hp)
+        d = os.path.join(hp.shared_dir(), name)
+    except Exception:  # noqa: BLE001 — 해석 실패는 옛 위치 폴백
+        return None
+    h = _home()
+    if not h.startswith("/") or not os.path.isdir(d):
+        return None
+    return d if os.path.realpath(d).startswith(os.path.realpath(h).rstrip("/") + "/") else None
+
+
 def hub_home():
-    return os.environ.get("PEER_HUB_HOME") or os.path.join(_home(), ".claude", "peer_hub")
+    """PEER_HUB_HOME → B9 새 위치 shared/peer_hub(있을 때만) → 옛 위치 $HOME/.claude/peer_hub."""
+    v = os.environ.get("PEER_HUB_HOME")
+    if v:
+        return v
+    return _shared_new("peer_hub") or os.path.join(_home(), ".claude", "peer_hub")
 
 
 def client_home():

@@ -65,10 +65,21 @@ def _abs(p):
     return os.path.abspath(os.path.expanduser(p))
 
 
+def ai_root_pointers():
+    """AI 루트 포인터 파일 2곳(ADR-091 결정 3a). 순서: 하네스 상태 폴더 → 사용자 설정 폴더.
+
+    ${HARNESS_HOME:-~/.harness}/state/ai_root, ${XDG_CONFIG_HOME:-~/.config}/claude-harness/ai_root
+    """
+    hh = os.environ.get("HARNESS_HOME") or os.path.join(_home(), ".harness")
+    return [os.path.join(_abs(hh), "state", "ai_root"),
+            os.path.join(os.path.dirname(project_home_file()), "ai_root")]
+
+
 def resolve(ai_root=None):
     """AI 루트를 정해진 순서로 해석한다. 못 찾으면 None.
 
-    순서: 인자 > HARNESS_AI_ROOT > ${CLAUDE_CONFIG_DIR:-~/.claude}/harness_ai_root → ~/.claude/harness_ai_root
+    순서: 인자 > HARNESS_AI_ROOT > 포인터(<하네스 홈>/state/ai_root → ~/.config/claude-harness/ai_root)
+          > ${CLAUDE_CONFIG_DIR:-~/.claude}/harness_ai_root → ~/.claude/harness_ai_root
           > project_home 파일 + /AI > realpath(${HARNESS_HOME:-$HOME/.harness}/current/hooks) 가 <X>/.claude/hooks 이고 <X>/CLAUDE.md 존재 시 <X>
     """
     if ai_root:
@@ -76,6 +87,10 @@ def resolve(ai_root=None):
     env = os.environ.get("HARNESS_AI_ROOT")
     if env:
         return _abs(env)
+    for ptr in ai_root_pointers():
+        v = _read_first_line(ptr)
+        if v:
+            return _abs(v)
     candidates = [os.path.join(config_dir(), "harness_ai_root"),
                   os.path.join(_home(), ".claude", "harness_ai_root")]
     seen = set()
@@ -96,6 +111,12 @@ def resolve(ai_root=None):
         if os.path.basename(real) == "hooks" and os.path.basename(parent) == ".claude":
             x = os.path.dirname(parent)
             if os.path.isfile(os.path.join(x, "CLAUDE.md")):
+                return x
+        # BR 뒤 배치(<X>/src/plugins/harness/hooks) — 전환기 신·구 OR(§5-12 (3))
+        parts = real.rstrip("/").split("/")
+        if parts[-4:] == ["src", "plugins", "harness", "hooks"]:
+            x = "/".join(parts[:-4]) or "/"
+            if os.path.isfile(os.path.join(x, "src", "plugins", "harness", "CLAUDE.md")):
                 return x
     return None
 
@@ -142,12 +163,30 @@ def has_marker(ai_root):
     return os.path.isfile(os.path.join(ai_root, MARKER_NAME))
 
 
+def _real_dir(path):
+    return os.path.isdir(path) and not os.path.islink(path)
+
+
+def is_canon_old(ai_root):
+    """옛 판정(BR 전): .claude/skills 가 실디렉터리."""
+    return _real_dir(os.path.join(ai_root, ".claude", "skills"))
+
+
+def is_canon_new(ai_root):
+    """새 판정(BR 뒤, 계획 conv_179552300797 §5-12 (3)): <AI>/.git 존재 + src/plugins/harness/skills 실디렉터리."""
+    return (os.path.exists(os.path.join(ai_root, ".git"))
+            and _real_dir(os.path.join(ai_root, "src", "plugins", "harness", "skills")))
+
+
 def is_canon(ai_root):
-    """표식이 없고 .claude/skills 가 실디렉터리면 정본(배포자) 머신이다."""
+    """표식이 없고 새 판정(BR 뒤 배치)이면 정본(배포자) 머신이다.
+
+    전환기 옛 판정(BR 전 .claude/skills 실폴더)은 B14(C9)에서 뺐다. is_canon_old 는 진단용으로만 남는다.
+    수신 머신은 표식(.harness_ai_root.json)이 있으므로 거짓이다.
+    """
     if not ai_root or has_marker(ai_root):
         return False
-    skills = os.path.join(ai_root, ".claude", "skills")
-    return os.path.isdir(skills) and not os.path.islink(skills)
+    return is_canon_new(ai_root)
 
 
 def plugin_active():

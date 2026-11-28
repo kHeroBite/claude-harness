@@ -67,6 +67,9 @@
 #   ③ bash -n 실패: LKG 가 있고 sha·경로·소유·비링크·bash -n 이 모두 맞으면 LKG 로 대신 판정한다(stderr 1회 경고 + 로그).
 #      LKG 가 없거나 하나라도 어긋나면 지금처럼 차단한다(closed → 사유 출력 + exit 2, open → 원본을 그대로 실행).
 #   LKG 사본 = 대상과 같은 실제 디렉터리의 .<이름>.lkg.<sha12> (lib 를 dirname(BASH_SOURCE) 로 찾는 hook 이 있어 같은 위치여야 한다)
+#   [harness-home M2 2026-11-26, ADR-092] 판 트리(release — 자기 위치 위 5단 안에 표식 .harness_root)에서는 사본·메타를 하네스 홈 <홈>/state/lkg 에 두고,
+#     사본 폴더 <홈>/state/lkg/<키>/ 에 대상 실제 폴더의 형제 항목 링크를 만들어 dirname(BASH_SOURCE) lib 탐색이 그대로 맞게 한다.
+#     표식이 없으면(legacy — AI 원본·worktree·/tmp 사본) 경로·동작이 종전과 같다(해석 모듈을 부르지 않는다).
 #   메타·스탬프·로그 = ${TB_LKG_DIR:-$HOME/.local/state/hook_lkg}/ (700, 링크 금지). 메타 1행 sha256, 2행 사본 경로.
 #
 # 테스트용 환경변수: TB_TMPDIR(임시 디렉토리, 기본 /tmp), TB_PSI_DIR(기본 /proc/pressure),
@@ -450,6 +453,7 @@ if [[ "$_TB_EFF" == closed ]]; then _TB_LOOK=1
 elif [[ "$_TB_EFF" == open && "$_TB_EVT" == PreToolUse && "$_TB_NAME" == *guard* ]]; then _TB_LOOK=1   # 고부하 보류분(open) 재시도
 elif [[ "$_TB_EFF" == open ]] && _tb_state_write_hold; then _TB_LOOK=1   # [F-TB-STATE-HOLD] 이름에 guard 없는 상태 전이 판정 hook 의 보류분 재시도
 fi
+_tb_try_cache() {  # 늦은 판정 캐시 조회 — 적중하면 그 판정으로 exit 하고, 적중하지 못하면 그냥 돌아간다
 if (( _TB_LOOK == 1 )) && [[ -n "$_TB_CACHE" ]] && _tb_has_res && _tb_key "$@"; then
   _TB_R="$_TB_CACHE/$_TB_KEY.res"
   if [[ -d "$_TB_R" ]]; then
@@ -472,15 +476,88 @@ if (( _TB_LOOK == 1 )) && [[ -n "$_TB_CACHE" ]] && _tb_has_res && _tb_key "$@"; 
     fi
   fi
 fi
+  return 0
+}
+_tb_try_cache "$@"
+
+# 1-2b. [C1b 단일 비행] 같은 재사용 키의 본문이 아직 돌고 있으면 새 본문을 띄우지 않는다(closed 실효 + 캐시 디렉터리가 있을 때만).
+#   .run 표식("본문pid 기동틱 epoch")은 보류 직후 이 래퍼가 남기고 본문이 끝나면 본문이 지운다. 이 절은 표식이 살아 있을 때만 쓰인다:
+#   표식 파일이 내 소유 일반 파일이고, pid 가 살아 있고, /proc 기동 틱이 표식과 같고(pid 재사용 배제), 60초 이내(TB_SF_MAX)일 때.
+#   하나라도 어긋나거나 키 계산·FIFO 생성이 실패하면 종전대로 새 본문을 띄운다(fail-open 이 아니라 종전 동작).
+#   기다린 끝에 .res(rc=0 통과 판정)가 생기면 위 캐시 경로로 그 판정을 쓰고, 예산 안에 안 끝나면 보류(exit 2)로 답한다.
+#   본문이 rc=2 로 끝나면 .res 가 저장되지 않으므로(c183 B8) 통과로 바뀔 수 없고 종전처럼 재판정한다. 엄격 읽기 전용 호출은 기다리지 않는다.
+_tb_run_alive() {  # $1=.run 경로 — 같은 프로세스가 살아 있는 표식이면 0
+  local _pid="" _tk="" _ep="" _now
+  [[ -f "$1" && ! -L "$1" && -O "$1" ]] || return 1
+  IFS=' ' read -r _pid _tk _ep < "$1" 2>/dev/null
+  [[ "$_pid" =~ ^[1-9][0-9]{0,9}$ && "$_tk" =~ ^[0-9]{1,20}$ && "$_ep" =~ ^[0-9]{1,12}$ ]] || return 1
+  (( _pid > 1 )) || return 1
+  _now="${EPOCHREALTIME%.*}"
+  (( _now >= _ep && _now - _ep <= ${TB_SF_MAX:-60} )) || return 1
+  kill -0 "$_pid" 2>/dev/null || return 1
+  _tb_stat_start "$_pid" || return 1
+  [[ "$_TB_ST" == "$_tk" ]]
+}
+_tb_has_run() {  # 빌트인 glob — .run 표식이 하나라도 있으면 0
+  local _f
+  for _f in "$_TB_CACHE"/*.run; do [[ -e "$_f" ]] && return 0; done
+  return 1
+}
+if [[ "$_TB_EFF" == closed && -n "$_TB_CACHE" ]] && ! { [[ "$_TB_POL" == closed_ro ]] && _tb_ro_call; } \
+   && _tb_has_run && _tb_key "$@" && _tb_run_alive "$_TB_CACHE/$_TB_KEY.run" && mkfifo -- "$_TB_T.sf" 2>/dev/null; then
+  _TB_SFK="$_TB_KEY"; _TB_SFD=$(( _TB_T0 + _TB_EUS )); _TB_SFFD=""
+  exec {_TB_SFFD}<> "$_TB_T.sf"
+  while (( ${EPOCHREALTIME/./} < _TB_SFD )); do
+    [[ -d "$_TB_CACHE/$_TB_SFK.res" ]] && break
+    _tb_run_alive "$_TB_CACHE/$_TB_SFK.run" || break
+    read -r -t 0.2 -u "$_TB_SFFD" _TB_SFX 2>/dev/null
+  done
+  exec {_TB_SFFD}>&-
+  rm -f -- "$_TB_T.sf" 2>/dev/null
+  _tb_try_cache "$@"
+  if _tb_run_alive "$_TB_CACHE/$_TB_SFK.run"; then
+    _tb_log overrun_wait "-"
+    _TB_MS=$(( (${EPOCHREALTIME/./} - _TB_T0) / 1000 ))
+    printf '⏱️ [time_budget] 차단 주체=time_budget(시간 예산 초과) / 대상 hook=%s / 원인=시스템 정체(%sms, load=%s‰) / 조치=같은 호출을 2·4·8·16초 간격 재시도\n' \
+      "$_TB_NAME" "$_TB_MS" "$_TB_L" >&2
+    printf '이 호출은 %s 의 거부가 아니라 time_budget 의 보류입니다 — 같은 입력의 판정이 이미 진행 중이라 새 판정을 띄우지 않았습니다. 같은 호출을 그대로 다시 하면 판정이 끝나는 대로 처리됩니다.\n' \
+      "$_TB_NAME" >&2
+    rm -f -- "$_TB_T.in" 2>/dev/null
+    exit 2
+  fi
+fi
 
 # 1-3. LKG 대체 실행 (F-HOOK-LKG) — 머리 주석 참조
 _TB_RUN="$_TB_SCRIPT"      # 실제로 실행할 파일 (LKG 대체 시 사본 경로)
 _TB_LKG_FRESH=0            # 1 = 이번 호출에서 bash -n 통과를 확인했다 → 정상 종료 시 LKG 갱신
 _TB_LKG_D="${TB_LKG_DIR:-$HOME/.local/state/hook_lkg}"
 _TB_LKG_K="${_TB_SCRIPT//[^A-Za-z0-9._-]/_}"
+# [harness-home M2 2026-11-26, ADR-092] 판 트리(release)는 읽기 전용이라 LKG 사본·메타를 하네스 홈 상태 폴더(<홈>/state/lkg)에 둔다.
+#   자기 위치 위 5단 안에 표식 .harness_root 가 있을 때만 해석 모듈(harness_paths.sh)에 묻는다(빌트인 -e, 평상시 포크 0).
+#   표식이 없으면(legacy) 위 두 값과 아래 동작이 종전과 같다. release 에서는 TB_LKG_DIR 재지정을 쓰지 않는다.
+#   해석 모듈을 못 읽거나 판정이 실패하면 LKG 를 끈다(_TB_LKG_OFF=1 — LKG 가 없을 때와 같은 판정, 구문 오류면 closed 차단).
+_TB_LKG_REL=0; _TB_LKG_OFF=0; _TB_LKG_CD=""
+_tb_hr="${BASH_SOURCE[0]%/*}"; [[ "$_tb_hr" == "${BASH_SOURCE[0]}" ]] && _tb_hr="."
+for _tb_i in 1 2 3 4 5; do
+  if [[ -e "$_tb_hr/.harness_root" ]]; then _TB_LKG_REL=1; break; fi
+  _tb_hr="$_tb_hr/.."
+done
+if (( _TB_LKG_REL == 1 )); then
+  _tb_hm=""
+  if [[ -f "${BASH_SOURCE[0]%/*}/harness_paths.sh" ]] && . "${BASH_SOURCE[0]%/*}/harness_paths.sh" 2>/dev/null \
+     && hp_mode -v _tb_hm 2>/dev/null && [[ "$_tb_hm" == release ]] && hp_lkg_dir -v _TB_LKG_D 2>/dev/null && [[ "$_TB_LKG_D" == /* ]]; then
+    _TB_LKG_CD="$_TB_LKG_D/$_TB_LKG_K"
+  elif [[ "$_tb_hm" == legacy || "$_tb_hm" == dev ]]; then
+    _TB_LKG_REL=0      # 표식은 보였으나 해석 모듈이 release 가 아니라고 판정 — 종전 동작
+  else
+    _TB_LKG_REL=0; _TB_LKG_OFF=1; _TB_LKG_D=""
+  fi
+  unset _tb_hm
+fi
+unset _tb_hr _tb_i
 _TB_LKG_ST="$_TB_LKG_D/$_TB_LKG_K.stamp"
 
-_tb_lkg_dir_ok() { [[ -d "$_TB_LKG_D" && ! -L "$_TB_LKG_D" && -O "$_TB_LKG_D" ]]; }
+_tb_lkg_dir_ok() { (( _TB_LKG_OFF == 0 )) && [[ -d "$_TB_LKG_D" && ! -L "$_TB_LKG_D" && -O "$_TB_LKG_D" ]]; }
 _tb_lkg_note() {  # $1=사건 $2=내용 — 저장소 로그 + 자기 세션 hook_tb.log
   local _ts
   printf -v _ts '%(%Y-%m-%dT%H:%M:%S%z)T' -1
@@ -501,7 +578,12 @@ _tb_lkg_pick() {  # 검증된 LKG 경로 → _TB_LKG_P (실패 시 _TB_LKG_WHY)
   { IFS= read -r _sha; IFS= read -r _p; } < "$_meta" 2>/dev/null
   if [[ ! "$_sha" =~ ^[0-9a-f]{64}$ ]]; then _TB_LKG_WHY="LKG 메타 손상"; return 1; fi
   _real="$(realpath -e -- "$_TB_SCRIPT" 2>/dev/null)"
-  _want="${_real%/*}/.${_real##*/}.lkg.${_sha:0:12}"
+  if (( _TB_LKG_REL == 1 )); then   # [harness-home M2 2026-11-26] 판 트리 — 사본은 상태 폴더 안
+    if [[ -L "$_TB_LKG_CD" || ! -d "$_TB_LKG_CD" || ! -O "$_TB_LKG_CD" ]]; then _TB_LKG_WHY="LKG 상태 폴더 없음·링크·타인 소유"; return 1; fi
+    _want="$_TB_LKG_CD/.${_real##*/}.lkg.${_sha:0:12}"
+  else
+    _want="${_real%/*}/.${_real##*/}.lkg.${_sha:0:12}"
+  fi
   if [[ -z "$_real" || "$_p" != "$_want" ]]; then _TB_LKG_WHY="LKG 경로 불일치"; return 1; fi
   if [[ -L "$_p" || ! -f "$_p" || ! -O "$_p" ]]; then _TB_LKG_WHY="LKG 사본 없음·링크·타인 소유"; return 1; fi
   read -r _act _ < <(sha256sum -- "$_p" 2>/dev/null)
@@ -521,6 +603,7 @@ _tb_lkg_warn_once() {  # 대상 판(mtime)마다 stderr 1회
 # 갱신 — 본 호출이 끝난 뒤 백그라운드에서만 부른다(같은 디렉터리 임시파일 → mv 원자 교체)
 _tb_lkg_refresh() {
   local _real _dir _base _ref _tmp _sha="" _dst _f _lk="$_TB_LKG_D/$_TB_LKG_K.lock" _now _m
+  (( _TB_LKG_OFF == 0 )) || return 0   # [harness-home M2 2026-11-26] 해석 실패 시 LKG 끔
   if [[ ! -e "$_TB_LKG_D" ]]; then mkdir -p -m 700 -- "$_TB_LKG_D" 2>/dev/null || return 0; fi
   _tb_lkg_dir_ok || return 0
   if ! mkdir -- "$_lk" 2>/dev/null; then
@@ -532,7 +615,13 @@ _tb_lkg_refresh() {
   if [[ -z "$_real" || -L "$_real" || ! -f "$_real" ]]; then rmdir -- "$_lk" 2>/dev/null; return 0; fi
   _dir="${_real%/*}"; _base="${_real##*/}"
   _ref="$_TB_LKG_D/$_TB_LKG_K.ref.$BASHPID"
-  _tmp="$_dir/.$_base.lkg.tmp.$BASHPID"
+  if (( _TB_LKG_REL == 1 )); then   # [harness-home M2 2026-11-26] 판 트리에는 쓰지 않는다
+    [[ -e "$_TB_LKG_CD" ]] || mkdir -m 700 -- "$_TB_LKG_CD" 2>/dev/null
+    if [[ -L "$_TB_LKG_CD" || ! -d "$_TB_LKG_CD" || ! -O "$_TB_LKG_CD" ]]; then rmdir -- "$_lk" 2>/dev/null; return 0; fi
+    _tmp="$_TB_LKG_CD/.$_base.lkg.tmp.$BASHPID"
+  else
+    _tmp="$_dir/.$_base.lkg.tmp.$BASHPID"
+  fi
   if _tb_lkg_refresh_core > /dev/null 2>&1; then _tb_lkg_note refresh "sha=$_sha"; else _tb_lkg_note refresh_fail "-"; fi
   rm -f -- "$_tmp" "$_ref" "$_TB_LKG_D/$_TB_LKG_K.meta.tmp.$BASHPID" 2>/dev/null
   rmdir -- "$_lk" 2>/dev/null
@@ -547,12 +636,19 @@ _tb_lkg_refresh_core() {  # _tb_lkg_refresh 의 지역변수(_real _dir _base _r
   bash -n "$_tmp" || return 1
   read -r _sha _ < <(sha256sum -- "$_tmp")
   [[ "$_sha" =~ ^[0-9a-f]{64}$ ]] || return 1
-  _dst="$_dir/.$_base.lkg.${_sha:0:12}"
+  if (( _TB_LKG_REL == 1 )); then   # [harness-home M2 2026-11-26]
+    _dst="$_TB_LKG_CD/.$_base.lkg.${_sha:0:12}"
+    # 사본 옆에 대상 실제 폴더의 형제 항목 링크를 둔다 — dirname(BASH_SOURCE) 로 lib 를 찾는 hook 이 사본에서도 같은 lib 를 읽는다
+    ln -sfn -t "$_TB_LKG_CD" -- "$_dir"/* || return 1
+    find "$_TB_LKG_CD" -maxdepth 1 -xtype l -delete 2>/dev/null
+  else
+    _dst="$_dir/.$_base.lkg.${_sha:0:12}"
+  fi
   mv -f -T -- "$_tmp" "$_dst" || return 1
   printf '%s\n%s\n' "$_sha" "$_dst" > "$_TB_LKG_D/$_TB_LKG_K.meta.tmp.$BASHPID" || return 1
   mv -f -T -- "$_TB_LKG_D/$_TB_LKG_K.meta.tmp.$BASHPID" "$_TB_LKG_D/$_TB_LKG_K.meta" || return 1
   mv -f -T -- "$_ref" "$_TB_LKG_ST" || return 1      # 스탬프 mtime = 검증한 판의 mtime
-  for _f in "$_dir/.$_base.lkg."*; do                 # 지난 사본 정리(한 hook 당 1벌만 유지)
+  for _f in "${_dst%/*}/.$_base.lkg."*; do                 # 지난 사본 정리(한 hook 당 1벌만 유지)
     [[ "$_f" == "$_dst" || "$_f" == *.tmp.* || ! -f "$_f" ]] || rm -f -- "$_f"
   done
   return 0
@@ -604,7 +700,7 @@ _tb_cache_put() {  # $1=rc [script_args...]
   mkdir -p "$_TB_CACHE" 2>/dev/null || return 0
   # 90초 지난 항목 정리 (자기 세션 캐시 디렉토리 안만)
   _now="${EPOCHREALTIME%.*}"
-  for _old in "$_TB_CACHE"/*.res "$_TB_CACHE"/*.tmp.* "$_TB_CACHE"/*.use.*; do
+  for _old in "$_TB_CACHE"/*.res "$_TB_CACHE"/*.tmp.* "$_TB_CACHE"/*.use.* "$_TB_CACHE"/*.run; do
     [[ -e "$_old" ]] || continue
     _d="$(stat -c %Y "$_old" 2>/dev/null)"
     [[ "$_d" =~ ^[0-9]+$ ]] && (( _now - _d > 90 )) && rm -rf -- "$_old" 2>/dev/null
@@ -633,6 +729,7 @@ _tb_cache_put() {  # $1=rc [script_args...]
     #   조상 argv(--parent-session-id) 같은 프로세스 계보 증명이 실패해 거짓 차단이 나오고, 그것이 캐시로 재시도에 굳었다
     #   (odev-4 실측: late rc=2 14.5·16.8초 → cache rc=2). 통과(rc=0)만 캐시하고 차단은 재시도 때 정상 계보로 다시 판정한다.
     [[ "$_rc" == 0 ]] && _tb_cache_put "$_rc" "$@"
+    [[ -n "$_TB_CACHE" ]] && _tb_key "$@" && rm -f -- "$_TB_CACHE/$_TB_KEY.run" 2>/dev/null   # [C1b] 단일 비행 표식 회수
     rm -f "$_TB_T.in" "$_TB_T.out" "$_TB_T.err" "$_TB_T.late" "$_TB_T.hold" 2>/dev/null
   fi
   exit "$_rc"
@@ -750,6 +847,12 @@ if [[ "$_TB_MODE" == overrun ]]; then
           ;;
       esac
       exit 0
+    fi
+    # [C1b] 같은 키의 재시도가 새 본문을 띄우지 않도록 .run 표식(본문 pid·기동 틱·epoch)을 남긴다. 실패는 조용히 넘어간다(종전 동작).
+    if [[ -n "$_TB_CACHE" ]] && _tb_key "$@" && mkdir -p "$_TB_CACHE" 2>/dev/null && _tb_stat_start "$_TB_BODY"; then
+      printf '%s %s %s\n' "$_TB_BODY" "$_TB_ST" "${EPOCHREALTIME%.*}" > "$_TB_CACHE/$_TB_KEY.run.$BASHPID" 2>/dev/null \
+        && mv -f -T -- "$_TB_CACHE/$_TB_KEY.run.$BASHPID" "$_TB_CACHE/$_TB_KEY.run" 2>/dev/null \
+        || rm -f -- "$_TB_CACHE/$_TB_KEY.run.$BASHPID" 2>/dev/null
     fi
     _tb_log overrun "-"
     # 8-2. 보류 — 첫 줄은 고정 문구(차단 주체 명시). 본문이 그때까지 낸 stderr 는 참고 줄로 분리한다.

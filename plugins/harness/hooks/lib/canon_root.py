@@ -12,7 +12,9 @@
   - 프로젝트 루트 = <경로>(파일이면 그 폴더)에서 위로 올라가며 표식을 가진 첫 디렉터리.
     표식은 `.git` 파일 또는 디렉터리(worktree 의 .git 은 파일이다), 또는 `.claude` 디렉터리다.
     $HOME 자체와 그 조상(/ 포함)은 루트가 아니다. 찾지 못하면 null.
-  - plan_root = <루트>/.claude/docs_gate.json 의 canon.plan_root, 없으면 "plan".
+    BP 새 위치 `.harness/docs_gate.json` 파일도 표식으로 인정한다.
+  - plan_root = <루트>/.harness/docs_gate.json(새 위치, 없으면 .claude/docs_gate.json)의 canon.plan_root, 없으면 "plan".
+  - bp_path(root, kind): BP 6종(BP_KINDS)의 이중 읽기 경로 — 새 위치 우선, 옛 위치 폴백.
     절대경로이거나 경로 조각에 '..' 가 있으면 거부한다(plan_root_invalid=true, plan_active=false, plan_root_abs=null).
     설정 파일이 없거나 파싱에 실패하면 기본값을 쓴다(파싱 실패는 warnings 에 남긴다).
   - plan_active = plan_root 폴더 AND plan_root/index.json 파일이 모두 있을 때만 true.
@@ -24,6 +26,25 @@ import os
 import sys
 
 기본_정본 = {"plan_root": "plan", "test_root": "test", "tools_root": "tools"}
+
+# [BP 2026-11-26] 프로젝트 하네스 파일 6종 — 새 위치 <루트>/.harness/<이름> 우선, 옛 위치 <루트>/.claude/<이름> 폴백.
+# docs_gate.py 의 프로젝트_설정_로드 와 같은 규칙이다(새 위치에 있으면 새 위치, 없으면 옛 위치).
+BP_KINDS = {
+    "docs_gate": ("docs_gate.json", "file"),
+    "layout_baseline": ("layout_baseline.json", "file"),
+    "layout_policy": ("layout_policy.json", "file"),
+    "settings_changelog": ("settings_changelog.md", "file"),
+    "evidence": ("evidence", "dir"),
+    "locks": ("locks", "dir"),
+}
+
+
+def bp_path(root, kind):
+    """BP 이중 읽기 경로. 새 위치(.harness)가 있으면 그것, 없으면 옛 위치(.claude) 경로를 돌려준다(옛 위치도 없을 수 있다)."""
+    이름, 종류 = BP_KINDS[kind]
+    새 = os.path.join(root, ".harness", 이름)
+    있음 = os.path.isdir(새) if 종류 == "dir" else os.path.isfile(새)
+    return 새 if 있음 else os.path.join(root, ".claude", 이름)
 
 
 def _정규화(p):
@@ -56,7 +77,8 @@ def 프로젝트_루트(path):
     제외 = _제외_집합()
     while True:
         if d not in 제외:
-            if os.path.lexists(os.path.join(d, ".git")) or os.path.isdir(os.path.join(d, ".claude")):
+            if (os.path.lexists(os.path.join(d, ".git")) or os.path.isdir(os.path.join(d, ".claude"))
+                    or os.path.isfile(os.path.join(d, ".harness", "docs_gate.json"))):  # [BP] 새 위치 표식
                 return d
         부모 = os.path.dirname(d)
         if 부모 == d:
@@ -85,7 +107,7 @@ def resolve(path):
         return 결과
     결과["project_root"] = 루트
     canon = {}
-    설정 = os.path.join(루트, ".claude", "docs_gate.json")
+    설정 = bp_path(루트, "docs_gate")  # [BP] .harness 우선·.claude 폴백
     if os.path.isfile(설정):
         try:
             with open(설정, encoding="utf-8-sig") as f:

@@ -152,6 +152,28 @@ def validate_routes(r):
             qs = gp.get("query_subagent_types", [])
             if not isinstance(qs, list) or not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9_-]+", x) for x in qs):
                 e.append("g1_policy.query_subagent_types 형식 오류")
+    # [IDLE-AGENT-MAP] 파이프라인 밖 자유 문장의 에이전트 위임 후보를 다른 후보로 바꾸는 표(선택 키). states 는 state_candidates 키의 문자열 목록,
+    #   map 의 키·값은 skills 또는 SPECIAL 에 등록돼야 하고 never_auto 가 아니어야 하며 값은 auto_candidate 여야 한다.
+    iam = r.get("idle_agent_map")
+    if iam is not None:
+        if not isinstance(iam, dict):
+            e.append("idle_agent_map dict 아님")
+        else:
+            ist = iam.get("states")
+            if not isinstance(ist, list) or not all(isinstance(x, str) and x in (sc or {}) for x in ist):
+                e.append("idle_agent_map.states 가 state_candidates 키 안의 문자열 목록이 아님")
+            imp = iam.get("map")
+            if not isinstance(imp, dict):
+                e.append("idle_agent_map.map dict 아님")
+            else:
+                na = set(r.get("never_auto") or [])
+                for a, b in imp.items():
+                    if a not in known or b not in known:
+                        e.append("idle_agent_map %s→%s 미등록" % (a, b))
+                    if a in na or b in na:
+                        e.append("idle_agent_map %s→%s 자동 금지 후보" % (a, b))
+                    elif b in sk and not sk[b].get("auto_candidate"):
+                        e.append("idle_agent_map %s→%s 값이 자동 후보 아님" % (a, b))
     return e
 
 
@@ -186,6 +208,16 @@ def _rule_hits(text, routes):
             ids.append(rule["id"])
             hits.extend(rule["candidates"])
     return hits, ids
+
+
+def _idle_map(hits, routes, sk_key):
+    """[IDLE-AGENT-MAP] 파이프라인 밖(idle_agent_map.states) 자유 문장 규칙 후보 중 위임 스킬을 ok 등으로 바꾼다. 바뀐 {원래: 대체} 를 돌려준다.
+    메인이 파이프라인 밖에서 에이전트를 띄우는 길은 F-IDLE-SPAWN(full_task_team_guard)이 막으므로 후보에서도 뺀다."""
+    iam = routes.get("idle_agent_map")
+    if not isinstance(iam, dict) or sk_key not in (iam.get("states") or []):
+        return {}
+    m = iam.get("map") or {}
+    return {c: m[c] for c in hits if c in m}
 
 
 def _active_extra(hits, routes, auto_ok):
@@ -276,6 +308,8 @@ def route(env, routes=None, routes_sha_value=None):
 
     if slash is None:
         hits, ids = _rule_hits(head, routes)
+        mapped = {} if active else _idle_map(hits, routes, sk_key)
+        hits = [mapped.get(c, c) for c in hits]
         res["lane"] = "full"
         extra = _active_extra(hits, routes, auto_ok) if active else []
         res["candidates"] = _uniq_sorted(list(routes["state_candidates"][sk_key]) +
@@ -285,6 +319,8 @@ def route(env, routes=None, routes_sha_value=None):
             res["reasons"].append("규칙 일치: " + ",".join(ids) + ("" if not active else " (활성 중이라 후보에 더하지 않음)"))
         if extra:
             res["reasons"].append("활성 중 예외 후보(active_rule_candidates): " + ",".join(_uniq_sorted(extra)))
+        if mapped:
+            res["reasons"].append("idle_agent_map 적용: " + ",".join("%s→%s" % kv for kv in sorted(mapped.items())))
         res["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 3)
         return res
 
@@ -305,7 +341,8 @@ def route(env, routes=None, routes_sha_value=None):
             res["reasons"].append("oqa 수동 상주 모드 고정 — --route 로 바꾸지 않는다")
     else:  # full
         hits, ids = _rule_hits(args, routes)
-        auto_hits = [c for c in hits if auto_ok(c)]
+        mapped = {} if active else _idle_map(hits, routes, sk_key)
+        auto_hits = [mapped.get(c, c) for c in hits if auto_ok(c)]
         if ak == "self":
             res["candidates"] = _uniq_sorted(list(routes["state_candidates"][sk_key]) +
                                              (_active_extra(hits, routes, auto_ok) if active else auto_hits))
@@ -398,7 +435,12 @@ _CASES = [
     ("/oia 이거 정리해", "IDLE", "full", ["direct", "ok", "oimprove"], [], False),
     ("/oia", "IDLE", "exempt", [], [], False),
     ("/ok", "IDLE", "exempt", [], [], False),
-    ("로그인 버그 고쳐줘", "IDLE", "full", ["ok", "odebug", "o3", "direct"], ["ogrill", "oqa"], False),
+    ("로그인 버그 고쳐줘", "IDLE", "full", ["ok", "o3", "direct"], ["ogrill", "oqa", "odebug"], False),
+    ("로그인 오류 원인을 디버깅해줘", "IDLE", "full", ["ok"], ["odebug"], False),
+    ("소넷으로 분석해줘", "IDLE", "full", ["ok"], ["osonnet"], False),
+    ("소넷으로 분석해줘", "EARLY_TERM", "full", ["ok"], ["osonnet"], False),
+    ("소넷으로 분석해줘", "DEV", "full", ["direct", "queue"], ["osonnet"], False),
+    ("/osonnet 분석해줘", "IDLE", "expand", ["osonnet"], ["ok"], False),
     ("새 프로젝트 기본 환경 구축해줘", "IDLE", "full", ["ocopy"], [], False),
     ("보안 감사 해줘", "IDLE", "full", ["ocso"], [], False),
     ("모듈 리팩토링 정리해줘", "IDLE", "full", ["oimprove"], [], False),
